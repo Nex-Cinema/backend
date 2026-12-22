@@ -177,6 +177,58 @@ describe('PR B3 unit tests: BookingDomainService, paid refund transition, and ad
       expect(mockTx.gheSuatChieu.updateMany).not.toHaveBeenCalled();
     });
 
+    it('returns LATE_PAYMENT_CONFLICT when booking HetHanLuc < now or seat hold TTL expired or room seat disabled', async () => {
+      mockTx.phieuDatVe.findUnique.mockResolvedValueOnce({
+        MaPhieuDat: 'booking-overdue',
+        TrangThai: 'CHO_THANH_TOAN',
+        HetHanLuc: new Date('2026-12-22T09:59:00.000Z'),
+        KhaDung: true,
+        KenhDat: 'TRUC_TUYEN',
+        MaKhachHang: 'cust-1',
+        KhachHang: { MaTaiKhoan: 'acc-1' },
+        ChiTietDatVes: [{ MaGheSuatChieu: 'seat-1' }],
+      });
+
+      const overdueRes = await bookingDomainService.confirmBookingFromPayment(
+        mockTx as unknown as Prisma.TransactionClient,
+        { maPhieuDat: 'booking-overdue', maTaiKhoan: 'acc-1', now },
+      );
+      expect(overdueRes).toEqual({
+        outcome: 'LATE_PAYMENT_CONFLICT',
+        reason: 'BOOKING_NOT_PENDING',
+      });
+
+      mockTx.phieuDatVe.findUnique.mockResolvedValueOnce({
+        MaPhieuDat: 'booking-seat-expired',
+        TrangThai: 'CHO_THANH_TOAN',
+        HetHanLuc: new Date('2026-12-22T10:10:00.000Z'),
+        KhaDung: true,
+        KenhDat: 'TRUC_TUYEN',
+        MaKhachHang: 'cust-1',
+        KhachHang: { MaTaiKhoan: 'acc-1' },
+        ChiTietDatVes: [{ MaGheSuatChieu: 'seat-1' }],
+      });
+      mockTx.gheSuatChieu.findMany.mockResolvedValueOnce([
+        {
+          MaGheSuatChieu: 'seat-1',
+          TrangThai: 'DANG_GIU',
+          MaTaiKhoanGiu: 'acc-1',
+          ThoiGianGiuGhe: new Date('2026-12-22T09:59:59.000Z'),
+          KhaDung: true,
+          Ghe: { KhaDung: true },
+        },
+      ]);
+
+      const seatExpiredRes = await bookingDomainService.confirmBookingFromPayment(
+        mockTx as unknown as Prisma.TransactionClient,
+        { maPhieuDat: 'booking-seat-expired', maTaiKhoan: 'acc-1', now },
+      );
+      expect(seatExpiredRes).toEqual({
+        outcome: 'LATE_PAYMENT_CONFLICT',
+        reason: 'SEAT_NO_LONGER_HELD',
+      });
+    });
+
     it('confirms both TRUC_TUYEN and TAI_QUAY bookings when all seats are validly held', async () => {
       mockTx.phieuDatVe.findUnique.mockResolvedValue({
         MaPhieuDat: 'booking-counter',
@@ -393,6 +445,14 @@ describe('PR B3 unit tests: BookingDomainService, paid refund transition, and ad
         where: { MaPhieuDat: 'booking-refund', TrangThai: 'CHO_HOAN_TIEN', KhaDung: true },
         data: { TrangThai: 'DA_THANH_TOAN' },
       });
+
+      mockTx.phieuDatVe.updateMany.mockResolvedValueOnce({ count: 0 });
+      await expect(
+        bookingDomainService.restoreBookingFromRejectedRefund(
+          mockTx as unknown as Prisma.TransactionClient,
+          { maPhieuDat: 'booking-not-pending-refund' },
+        ),
+      ).rejects.toThrow(BadRequestError);
     });
 
     it('treats finalizeBookingRefundApproved as a no-op on HET_HAN bookings', async () => {

@@ -77,12 +77,14 @@ const verifySeatsStillHeldForBookingTx = async (
       MaTaiKhoanGiu: true,
       ThoiGianGiuGhe: true,
       KhaDung: true,
+      Ghe: { select: { KhaDung: true } },
     },
   });
   if (seats.length !== seatIds.length) return false;
 
   const allValid = seats.every((seat) => {
-    if (!seat.KhaDung || seat.TrangThai !== 'DANG_GIU') return false;
+    const roomSeatActive = seat.Ghe?.KhaDung ?? true;
+    if (!seat.KhaDung || !roomSeatActive || seat.TrangThai !== 'DANG_GIU') return false;
     if (seat.ThoiGianGiuGhe && seat.ThoiGianGiuGhe < now) return false;
     return expectedOwner ? seat.MaTaiKhoanGiu === expectedOwner : isCounterSale;
   });
@@ -105,6 +107,7 @@ const claimBookingAndSeatsConfirmedTx = async (
       MaGheSuatChieu: { in: seatIds },
       TrangThai: 'DANG_GIU',
       KhaDung: true,
+      Ghe: { KhaDung: true },
       ...(expectedOwner && { MaTaiKhoanGiu: expectedOwner }),
     },
     data: {
@@ -122,31 +125,42 @@ const claimBookingAndSeatsConfirmedTx = async (
   return bookingUpdate.count === 1;
 };
 
+const evaluatePendingBookingForConfirmation = (
+  booking: Awaited<ReturnType<typeof findBookingWithSeatsForDomainTx>>,
+  now: Date,
+): { ready: true; booking: NonNullable<typeof booking> } | { ready: false; result: ConfirmBookingResult } => {
+  if (!booking || !booking.KhaDung) {
+    return { ready: false, result: { outcome: 'LATE_PAYMENT_CONFLICT', reason: 'BOOKING_NOT_PENDING' } };
+  }
+  if (booking.TrangThai === 'DA_THANH_TOAN') {
+    return { ready: false, result: { outcome: 'ALREADY_CONFIRMED' } };
+  }
+  if (booking.TrangThai !== 'CHO_THANH_TOAN' || (booking.HetHanLuc && booking.HetHanLuc < now)) {
+    return { ready: false, result: { outcome: 'LATE_PAYMENT_CONFLICT', reason: 'BOOKING_NOT_PENDING' } };
+  }
+  return { ready: true, booking };
+};
+
 const confirmBookingFromPayment = async (
   tx: Prisma.TransactionClient,
   params: { maPhieuDat: string; maTaiKhoan: string | null; now: Date },
 ): Promise<ConfirmBookingResult> => {
   await lockBookingTransactionsAndHeaders(tx, [params.maPhieuDat]);
 
-  const booking = await findBookingWithSeatsForDomainTx(tx, params.maPhieuDat);
-  if (!booking || !booking.KhaDung) {
-    return { outcome: 'LATE_PAYMENT_CONFLICT', reason: 'BOOKING_NOT_PENDING' };
-  }
-  if (booking.TrangThai === 'DA_THANH_TOAN') {
-    return { outcome: 'ALREADY_CONFIRMED' };
-  }
-  if (booking.TrangThai !== 'CHO_THANH_TOAN') {
-    return { outcome: 'LATE_PAYMENT_CONFLICT', reason: 'BOOKING_NOT_PENDING' };
-  }
+  const check = evaluatePendingBookingForConfirmation(
+    await findBookingWithSeatsForDomainTx(tx, params.maPhieuDat),
+    params.now,
+  );
+  if (!check.ready) return check.result;
 
-  const seatIds = sortUniqueIds(booking.ChiTietDatVes.map((d) => d.MaGheSuatChieu));
+  const seatIds = sortUniqueIds(check.booking.ChiTietDatVes.map((d) => d.MaGheSuatChieu));
   if (seatIds.length === 0) {
     return { outcome: 'LATE_PAYMENT_CONFLICT', reason: 'SEAT_NO_LONGER_HELD' };
   }
 
   await lockSeatsForUpdate(tx, seatIds);
-  const isCounterSale = booking.KenhDat === 'TAI_QUAY' && booking.MaKhachHang === null;
-  const expectedOwner = params.maTaiKhoan ?? booking.KhachHang?.MaTaiKhoan ?? null;
+  const isCounterSale = check.booking.KenhDat === 'TAI_QUAY' && check.booking.MaKhachHang === null;
+  const expectedOwner = params.maTaiKhoan ?? check.booking.KhachHang?.MaTaiKhoan ?? null;
   const allHeld = await verifySeatsStillHeldForBookingTx(tx, {
     maPhieuDat: params.maPhieuDat,
     seatIds,
@@ -158,12 +172,7 @@ const confirmBookingFromPayment = async (
     return { outcome: 'LATE_PAYMENT_CONFLICT', reason: 'SEAT_NO_LONGER_HELD' };
   }
 
-  const confirmed = await claimBookingAndSeatsConfirmedTx(
-    tx,
-    params.maPhieuDat,
-    seatIds,
-    expectedOwner,
-  );
+  const confirmed = await claimBookingAndSeatsConfirmedTx(tx, params.maPhieuDat, seatIds, expectedOwner);
   return confirmed
     ? { outcome: 'CONFIRMED', seatIds }
     : { outcome: 'LATE_PAYMENT_CONFLICT', reason: 'SEAT_NO_LONGER_HELD' };
@@ -300,28 +309,12 @@ const markBookingPendingRefund = async (
   return { maPhieuDat: booking.MaPhieuDat, tongTien: Number(booking.TongTien) };
 };
 
-const finalizeBookingRefundApproved = async (
+const cancelRefundedBookingAndReleaseSeatsTx = async (
   tx: Prisma.TransactionClient,
-  params: { maPhieuDat: string; allowFromPaid?: boolean },
+  maPhieuDat: string,
+  seatIds: string[],
+  allowFromPaid: boolean,
 ): Promise<void> => {
-  const { maPhieuDat, allowFromPaid = false } = params;
-  await lockBookingTransactionsAndHeaders(tx, [maPhieuDat]);
-
-  const booking = await findBookingWithSeatsForDomainTx(tx, maPhieuDat);
-  if (!booking || !booking.KhaDung || booking.TrangThai === 'HET_HAN' || booking.TrangThai === 'DA_HUY') {
-    return;
-  }
-
-  const canFinalize =
-    booking.TrangThai === 'CHO_HOAN_TIEN'
-    || (allowFromPaid && booking.TrangThai === 'DA_THANH_TOAN');
-  if (!canFinalize) {
-    throw new BadRequestError('Trạng thái phiếu đặt vé không hợp lệ để hoàn tất hoàn tiền.');
-  }
-
-  const seatIds = sortUniqueIds(booking.ChiTietDatVes.map((d) => d.MaGheSuatChieu));
-  await lockSeatsForUpdate(tx, seatIds);
-
   await tx.phieuDatVe.updateMany({
     where: {
       MaPhieuDat: maPhieuDat,
@@ -347,6 +340,30 @@ const finalizeBookingRefundApproved = async (
     },
     data: { TrangThai: 'TRONG', ThoiGianGiuGhe: null, MaTaiKhoanGiu: null },
   });
+};
+
+const finalizeBookingRefundApproved = async (
+  tx: Prisma.TransactionClient,
+  params: { maPhieuDat: string; allowFromPaid?: boolean },
+): Promise<void> => {
+  const { maPhieuDat, allowFromPaid = false } = params;
+  await lockBookingTransactionsAndHeaders(tx, [maPhieuDat]);
+
+  const booking = await findBookingWithSeatsForDomainTx(tx, maPhieuDat);
+  if (!booking || !booking.KhaDung || booking.TrangThai === 'HET_HAN' || booking.TrangThai === 'DA_HUY') {
+    return;
+  }
+
+  const canFinalize =
+    booking.TrangThai === 'CHO_HOAN_TIEN'
+    || (allowFromPaid && booking.TrangThai === 'DA_THANH_TOAN');
+  if (!canFinalize) {
+    throw new BadRequestError('Trạng thái phiếu đặt vé không hợp lệ để hoàn tất hoàn tiền.');
+  }
+
+  const seatIds = sortUniqueIds(booking.ChiTietDatVes.map((d) => d.MaGheSuatChieu));
+  await lockSeatsForUpdate(tx, seatIds);
+  await cancelRefundedBookingAndReleaseSeatsTx(tx, maPhieuDat, seatIds, allowFromPaid);
 };
 
 const restoreBookingFromRejectedRefund = async (
