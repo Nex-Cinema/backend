@@ -60,6 +60,8 @@ import { validateNoSingleSeatGap } from '../../src/modules/booking/reservation/s
 import { createCounterSale } from '../../src/modules/booking/counter-sale/counterSale.service';
 
 describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
+  const futureShowtime = new Date(Date.now() + 3 * 60 * 60 * 1000);
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockPrisma.$transaction.mockImplementation(async (cb: (tx: typeof mockTx) => Promise<unknown>) =>
@@ -88,8 +90,9 @@ describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
   });
 
   describe('getSeatMap BAO_TRI mapping', () => {
-    it('returns BAO_TRI for showtime-locked seats and room-level disabled seats without GheSuatChieu rows', async () => {
-      const loaiGhe = { MaLoaiGhe: 'lg-1', TenLoaiGhe: 'Thường', PhuThu: new Prisma.Decimal(0) };
+    it('returns BAO_TRI for showtime-locked/room-disabled/seat-type-disabled seats and uses gsc.GiaVe as Single Source of Truth', async () => {
+      const loaiGhe = { MaLoaiGhe: 'lg-1', TenLoaiGhe: 'Thường', PhuThu: new Prisma.Decimal(0), KhaDung: true };
+      const disabledLoaiGhe = { MaLoaiGhe: 'lg-2', TenLoaiGhe: 'VIP cũ', PhuThu: new Prisma.Decimal(10000), KhaDung: false };
       mockFindShowtimeForSeatMap.mockResolvedValue({
         MaSuatChieu: 'show-1',
         NgayChieu: new Date('2026-12-25T00:00:00Z'),
@@ -101,7 +104,7 @@ describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
           MaPhong: 'room-1',
           TenPhong: 'Room 1',
           LoaiPhong: { MaLoaiPhong: 'lp-1', TenLoaiPhong: '2D', PhuThu: new Prisma.Decimal(0) },
-          SoDoGhe: { MaSoDo: 'sd-1', SoHang: 1, SoCot: 3, CauTruc: null },
+          SoDoGhe: { MaSoDo: 'sd-1', SoHang: 1, SoCot: 4, CauTruc: null },
           Ghes: [
             {
               MaGhe: 'g-1',
@@ -133,6 +136,16 @@ describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
               KhaDung: false,
               LoaiGhe: loaiGhe,
             },
+            {
+              MaGhe: 'g-4',
+              ViTriDay: 'A',
+              ViTriCot: 4,
+              DoRongCot: 1,
+              SucChua: 1,
+              MaLoaiGhe: 'lg-2',
+              KhaDung: true,
+              LoaiGhe: disabledLoaiGhe,
+            },
           ],
         },
         GheSuatChieus: [
@@ -140,6 +153,7 @@ describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
             MaGheSuatChieu: 'gsc-1',
             MaGhe: 'g-1',
             TrangThai: TrangThaiGheSuatChieu.TRONG,
+            GiaVe: new Prisma.Decimal(75000),
             KhaDung: true,
             ThoiGianGiuGhe: null,
             Ghe: {
@@ -156,6 +170,7 @@ describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
             MaGheSuatChieu: 'gsc-2',
             MaGhe: 'g-2',
             TrangThai: TrangThaiGheSuatChieu.BAO_TRI,
+            GiaVe: new Prisma.Decimal(75000),
             KhaDung: true,
             ThoiGianGiuGhe: null,
             Ghe: {
@@ -168,22 +183,52 @@ describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
               LoaiGhe: loaiGhe,
             },
           },
+          {
+            MaGheSuatChieu: 'gsc-4',
+            MaGhe: 'g-4',
+            TrangThai: TrangThaiGheSuatChieu.TRONG,
+            GiaVe: new Prisma.Decimal(85000),
+            KhaDung: true,
+            ThoiGianGiuGhe: null,
+            Ghe: {
+              ViTriDay: 'A',
+              ViTriCot: 4,
+              DoRongCot: 1,
+              SucChua: 1,
+              MaLoaiGhe: 'lg-2',
+              KhaDung: true,
+              LoaiGhe: disabledLoaiGhe,
+            },
+          },
         ],
       });
 
       const seatMap = await getSeatMap('show-1');
 
-      expect(seatMap.Ghe.map((s) => ({ TenGhe: s.TenGhe, TrangThai: s.TrangThai, id: s.MaGheSuatChieu }))).toEqual([
-        { TenGhe: 'A1', TrangThai: 'TRONG', id: 'gsc-1' },
-        { TenGhe: 'A2', TrangThai: 'BAO_TRI', id: 'gsc-2' },
-        { TenGhe: 'A3', TrangThai: 'BAO_TRI', id: null },
+      expect(
+        seatMap.Ghe.map((s) => ({
+          TenGhe: s.TenGhe,
+          TrangThai: s.TrangThai,
+          id: s.MaGheSuatChieu,
+          Gia: s.GiaVeTinhToan,
+        })),
+      ).toEqual([
+        { TenGhe: 'A1', TrangThai: 'TRONG', id: 'gsc-1', Gia: 75000 },
+        { TenGhe: 'A2', TrangThai: 'BAO_TRI', id: 'gsc-2', Gia: 75000 },
+        { TenGhe: 'A3', TrangThai: 'BAO_TRI', id: null, Gia: 50000 },
+        { TenGhe: 'A4', TrangThai: 'BAO_TRI', id: 'gsc-4', Gia: 85000 },
       ]);
     });
   });
 
   describe('toggleSeatMaintenanceService', () => {
-    it('locks TRONG seats to BAO_TRI and rejects locking DANG_GIU/DA_DAT seats', async () => {
-      mockPrisma.suatChieu.findFirst.mockResolvedValue({ MaSuatChieu: 'show-1', KhaDung: true });
+    it('locks TRONG seats to BAO_TRI and rejects locking DANG_GIU/DA_DAT or started showtimes', async () => {
+      mockPrisma.suatChieu.findFirst.mockResolvedValue({
+        MaSuatChieu: 'show-1',
+        NgayChieu: futureShowtime,
+        GioChieu: futureShowtime,
+        KhaDung: true,
+      });
       mockTx.$queryRaw.mockResolvedValue([{ MaGheSuatChieu: 'gsc-1' }]);
       mockTx.gheSuatChieu.updateMany.mockResolvedValueOnce({ count: 1 });
       mockTx.gheSuatChieu.findMany
@@ -205,10 +250,29 @@ describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
           BaoTri: true,
         }),
       ).rejects.toThrow(BadRequestError);
+
+      const pastShowtime = new Date(Date.now() - 60 * 60 * 1000);
+      mockPrisma.suatChieu.findFirst.mockResolvedValueOnce({
+        MaSuatChieu: 'show-past',
+        NgayChieu: pastShowtime,
+        GioChieu: pastShowtime,
+        KhaDung: true,
+      });
+      await expect(
+        toggleSeatMaintenanceService('show-past', {
+          DanhSachMaGheSuatChieu: ['gsc-1'],
+          BaoTri: true,
+        }),
+      ).rejects.toThrow(BadRequestError);
     });
 
     it('unlocks BAO_TRI back to TRONG and blocks unlocking when room-level Ghe.KhaDung is false', async () => {
-      mockPrisma.suatChieu.findFirst.mockResolvedValue({ MaSuatChieu: 'show-1', KhaDung: true });
+      mockPrisma.suatChieu.findFirst.mockResolvedValue({
+        MaSuatChieu: 'show-1',
+        NgayChieu: futureShowtime,
+        GioChieu: futureShowtime,
+        KhaDung: true,
+      });
       mockTx.$queryRaw.mockResolvedValue([{ MaGheSuatChieu: 'gsc-1' }]);
       mockTx.gheSuatChieu.findMany
         .mockResolvedValueOnce([])
@@ -354,7 +418,7 @@ describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
 
   describe('existing GheSuatChieu with room-disabled Ghe, legacy unlock, and admin route/controller', () => {
     it('maps an existing GheSuatChieu with Ghe.KhaDung=false to BAO_TRI in getSeatMap', async () => {
-      const loaiGhe = { MaLoaiGhe: 'lg-1', TenLoaiGhe: 'Thường', PhuThu: new Prisma.Decimal(0) };
+      const loaiGhe = { MaLoaiGhe: 'lg-1', TenLoaiGhe: 'Thường', PhuThu: new Prisma.Decimal(0), KhaDung: true };
       mockFindShowtimeForSeatMap.mockResolvedValue({
         MaSuatChieu: 'show-1',
         NgayChieu: new Date('2026-12-25T00:00:00Z'),
@@ -374,6 +438,7 @@ describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
             MaGheSuatChieu: 'gsc-1',
             MaGhe: 'g-1',
             TrangThai: TrangThaiGheSuatChieu.TRONG,
+            GiaVe: new Prisma.Decimal(50000),
             KhaDung: true,
             ThoiGianGiuGhe: null,
             Ghe: {
@@ -394,7 +459,12 @@ describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
     });
 
     it('unlocks legacy TRONG seats with KhaDung=false when BaoTri=false', async () => {
-      mockPrisma.suatChieu.findFirst.mockResolvedValue({ MaSuatChieu: 'show-1', KhaDung: true });
+      mockPrisma.suatChieu.findFirst.mockResolvedValue({
+        MaSuatChieu: 'show-1',
+        NgayChieu: futureShowtime,
+        GioChieu: futureShowtime,
+        KhaDung: true,
+      });
       mockTx.$queryRaw.mockResolvedValue([{ MaGheSuatChieu: 'gsc-legacy' }]);
       mockTx.gheSuatChieu.findFirst.mockResolvedValueOnce(null);
       mockTx.gheSuatChieu.updateMany.mockResolvedValueOnce({ count: 1 });
@@ -425,7 +495,12 @@ describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
         .find((layer) => layer.route?.path === '/:maSuatChieu/ghe/bao-tri');
       expect(routeLayer?.route?.methods.patch).toBe(true);
 
-      mockPrisma.suatChieu.findFirst.mockResolvedValue({ MaSuatChieu: 'show-1', KhaDung: true });
+      mockPrisma.suatChieu.findFirst.mockResolvedValue({
+        MaSuatChieu: 'show-1',
+        NgayChieu: futureShowtime,
+        GioChieu: futureShowtime,
+        KhaDung: true,
+      });
       mockTx.$queryRaw.mockResolvedValue([{ MaGheSuatChieu: 'gsc-1' }]);
       mockTx.gheSuatChieu.updateMany.mockResolvedValueOnce({ count: 1 });
       mockTx.gheSuatChieu.findMany

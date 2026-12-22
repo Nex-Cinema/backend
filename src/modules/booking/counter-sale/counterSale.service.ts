@@ -76,7 +76,7 @@ const lockAndPriceCounterSeats = async (
       MaSuatChieu: maSuatChieu,
       MaGheSuatChieu: { in: seatIds },
       KhaDung: true,
-      Ghe: { KhaDung: true },
+      Ghe: { KhaDung: true, LoaiGhe: { KhaDung: true } },
     },
     include: { Ghe: true },
     orderBy: [{ Ghe: { ViTriDay: 'asc' } }, { Ghe: { ViTriCot: 'asc' } }],
@@ -114,7 +114,7 @@ const claimCounterSeats = async (
       MaGheSuatChieu: { in: seatIds },
       TrangThai: TrangThaiGheSuatChieu.TRONG,
       KhaDung: true,
-      Ghe: { KhaDung: true },
+      Ghe: { KhaDung: true, LoaiGhe: { KhaDung: true } },
     },
     data: pending
       ? { TrangThai: TrangThaiGheSuatChieu.DANG_GIU, MaTaiKhoanGiu: adminAccountId, ThoiGianGiuGhe: expiresAt }

@@ -380,11 +380,17 @@ const resolveShowtimeSeatStatus = (
     TrangThai: TrangThaiGheSuatChieu;
     KhaDung: boolean;
     ThoiGianGiuGhe: Date | null;
-    Ghe: { KhaDung: boolean };
+    Ghe: { KhaDung: boolean; LoaiGhe?: { KhaDung?: boolean } };
   },
   now: Date,
 ): { finalStatus: TrangThaiGheSuatChieu; finalExpiry: Date | null } => {
-  if (gsc.TrangThai === TrangThaiGheSuatChieu.BAO_TRI || !gsc.KhaDung || !gsc.Ghe.KhaDung) {
+  const seatTypeActive = gsc.Ghe.LoaiGhe?.KhaDung ?? true;
+  if (
+    gsc.TrangThai === TrangThaiGheSuatChieu.BAO_TRI
+    || !gsc.KhaDung
+    || !gsc.Ghe.KhaDung
+    || !seatTypeActive
+  ) {
     return { finalStatus: TrangThaiGheSuatChieu.BAO_TRI, finalExpiry: null };
   }
   const isExpired =
@@ -400,9 +406,6 @@ type SeatMapShowtime = NonNullable<Awaited<ReturnType<typeof findShowtimeForSeat
 
 const mapShowtimeSeatEntry = (
   gsc: SeatMapShowtime['GheSuatChieus'][number],
-  basePrice: number,
-  roomSurcharge: number,
-  daySurcharge: number,
   now: Date,
 ): SeatMapRowData => {
   const seatSurcharge = Number(gsc.Ghe.LoaiGhe.PhuThu);
@@ -419,7 +422,7 @@ const mapShowtimeSeatEntry = (
     GiaPhuThuLoaiGhe: seatSurcharge,
     TrangThai: finalStatus,
     ThoiGianGiuGhe: finalExpiry,
-    GiaVeTinhToan: calculateSeatPrice(basePrice, roomSurcharge, daySurcharge, seatSurcharge, gsc.Ghe.SucChua),
+    GiaVeTinhToan: Number(gsc.GiaVe),
     _row: gsc.Ghe.ViTriDay,
   };
 };
@@ -456,9 +459,7 @@ const buildSeatMapEntries = (
   now: Date,
 ) => {
   const showtimeSeatIdsByGhe = new Set(sc.GheSuatChieus.map((gsc) => gsc.MaGhe));
-  const entries = sc.GheSuatChieus.map((gsc) =>
-    mapShowtimeSeatEntry(gsc, basePrice, roomSurcharge, daySurcharge, now),
-  );
+  const entries = sc.GheSuatChieus.map((gsc) => mapShowtimeSeatEntry(gsc, now));
 
   for (const ghe of sc.PhongChieu.Ghes ?? []) {
     if (!ghe.KhaDung && !showtimeSeatIdsByGhe.has(ghe.MaGhe)) {
@@ -538,7 +539,7 @@ const lockSeatsForMaintenanceTx = async (
       MaGheSuatChieu: { in: sortedSeatIds },
       TrangThai: TrangThaiGheSuatChieu.TRONG,
       KhaDung: true,
-      Ghe: { KhaDung: true },
+      Ghe: { KhaDung: true, LoaiGhe: { KhaDung: true } },
     },
     data: {
       TrangThai: TrangThaiGheSuatChieu.BAO_TRI,
@@ -562,13 +563,13 @@ const unlockSeatsFromMaintenanceTx = async (
     where: {
       MaSuatChieu: maSuatChieu,
       MaGheSuatChieu: { in: sortedSeatIds },
-      Ghe: { KhaDung: false },
+      Ghe: { OR: [{ KhaDung: false }, { LoaiGhe: { KhaDung: false } }] },
     },
     select: { MaGheSuatChieu: true },
   });
   if (roomLockedSeat) {
     throw new BadRequestError(
-      'Ghế đang bị khóa bảo trì ở cấp phòng chiếu, vui lòng mở khóa tại cấu hình phòng chiếu trước.',
+      'Ghế hoặc loại ghế đang bị khóa ở cấp phòng chiếu, vui lòng mở khóa tại cấu hình phòng chiếu trước.',
     );
   }
 
@@ -576,7 +577,7 @@ const unlockSeatsFromMaintenanceTx = async (
     where: {
       MaSuatChieu: maSuatChieu,
       MaGheSuatChieu: { in: sortedSeatIds },
-      Ghe: { KhaDung: true },
+      Ghe: { KhaDung: true, LoaiGhe: { KhaDung: true } },
       OR: [
         { TrangThai: TrangThaiGheSuatChieu.BAO_TRI },
         { TrangThai: TrangThaiGheSuatChieu.TRONG, KhaDung: false },
@@ -611,11 +612,18 @@ export const toggleSeatMaintenanceService = async (
   }
 
   const now = new Date();
+  if (combineShowtimeDateTime(showtime.NgayChieu, showtime.GioChieu) <= now) {
+    throw new BadRequestError(
+      'Suất chiếu đã bắt đầu hoặc đã diễn ra, không thể thay đổi trạng thái bảo trì ghế.',
+    );
+  }
+
   const sortedSeatIds = Array.from(new Set(input.DanhSachMaGheSuatChieu)).sort();
 
-  const updatedSeats = await prisma.$transaction(async (tx) => {
-    await releaseExpiredHolds(now, maSuatChieu, tx);
+  // Release expired holds before locking target seats to avoid cross-set seat lock inversion.
+  await releaseExpiredHolds(now, maSuatChieu);
 
+  const updatedSeats = await prisma.$transaction(async (tx) => {
     const lockedIds = await lockSeatsForUpdate(tx, sortedSeatIds, maSuatChieu);
     if (lockedIds.length !== sortedSeatIds.length) {
       throw new NotFoundError('Một hoặc nhiều ghế không thuộc suất chiếu này.');
