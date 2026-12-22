@@ -301,6 +301,37 @@ describe('PR B3 unit tests: BookingDomainService, paid refund transition, and ad
         data: { TrangThai: 'TRONG', ThoiGianGiuGhe: null, MaTaiKhoanGiu: null },
       });
     });
+
+    it('restricts TAI_QUAY (maTaiKhoan=null) fail release to ADMIN holds within booking expiry so CUSTOMER holds are untouched', async () => {
+      const hetHan = new Date('2026-12-22T10:10:00.000Z');
+      mockTx.phieuDatVe.findUnique.mockResolvedValue({
+        MaPhieuDat: 'booking-counter',
+        TrangThai: 'CHO_THANH_TOAN',
+        HetHanLuc: hetHan,
+        KhaDung: true,
+        KenhDat: 'TAI_QUAY',
+        MaKhachHang: null,
+        KhachHang: null,
+        ChiTietDatVes: [{ MaGheSuatChieu: 'seat-1' }],
+      });
+      mockTx.phieuDatVe.updateMany.mockResolvedValue({ count: 1 });
+      mockTx.gheSuatChieu.updateMany.mockResolvedValue({ count: 0 });
+
+      await bookingDomainService.failBookingFromPayment(
+        mockTx as unknown as Prisma.TransactionClient,
+        { maPhieuDat: 'booking-counter', maTaiKhoan: null },
+      );
+
+      expect(mockTx.gheSuatChieu.updateMany).toHaveBeenCalledWith({
+        where: expect.objectContaining({
+          MaGheSuatChieu: { in: ['seat-1'] },
+          TrangThai: 'DANG_GIU',
+          TaiKhoanGiu: { is: { VaiTro: 'ADMIN' } },
+          ThoiGianGiuGhe: { lte: hetHan },
+        }),
+        data: { TrangThai: 'TRONG', ThoiGianGiuGhe: null, MaTaiKhoanGiu: null },
+      });
+    });
   });
 
   describe('markBookingPendingRefund, finalizeBookingRefundApproved, restoreBookingFromRejectedRefund', () => {
@@ -364,8 +395,8 @@ describe('PR B3 unit tests: BookingDomainService, paid refund transition, and ad
           },
         ],
       });
-      mockPrisma.lichSuHoanTien.findFirst.mockResolvedValue(null);
-      mockPrisma.giaoDich.findFirst.mockResolvedValue({
+      mockTx.lichSuHoanTien.findFirst.mockResolvedValue(null);
+      mockTx.giaoDich.findFirst.mockResolvedValue({
         MaGiaoDich: 'tx-1',
         SoTien: new Prisma.Decimal(120000),
       });
@@ -407,6 +438,7 @@ describe('PR B3 unit tests: BookingDomainService, paid refund transition, and ad
       mockTx.phieuDatVe.findUnique.mockResolvedValueOnce({
         MaPhieuDat: 'booking-refund',
         TrangThai: 'CHO_HOAN_TIEN',
+        DaCheckIn: false,
         KhaDung: true,
         KenhDat: 'TRUC_TUYEN',
         MaKhachHang: 'cust-1',
@@ -420,6 +452,15 @@ describe('PR B3 unit tests: BookingDomainService, paid refund transition, and ad
         mockTx as unknown as Prisma.TransactionClient,
         { maPhieuDat: 'booking-refund' },
       );
+
+      expect(mockTx.phieuDatVe.updateMany).toHaveBeenCalledWith({
+        where: {
+          MaPhieuDat: 'booking-refund',
+          DaCheckIn: false,
+          TrangThai: { in: ['CHO_HOAN_TIEN'] },
+        },
+        data: { TrangThai: 'DA_HUY' },
+      });
 
       expect(mockTx.gheSuatChieu.updateMany).toHaveBeenCalledWith({
         where: expect.objectContaining({
@@ -436,6 +477,24 @@ describe('PR B3 unit tests: BookingDomainService, paid refund transition, and ad
         }),
         data: { TrangThai: 'TRONG', ThoiGianGiuGhe: null, MaTaiKhoanGiu: null },
       });
+
+      mockTx.phieuDatVe.findUnique.mockResolvedValueOnce({
+        MaPhieuDat: 'booking-checked-in',
+        TrangThai: 'DA_THANH_TOAN',
+        DaCheckIn: true,
+        KhaDung: true,
+        KenhDat: 'TRUC_TUYEN',
+        MaKhachHang: 'cust-1',
+        KhachHang: { MaTaiKhoan: 'acc-1' },
+        ChiTietDatVes: [{ MaGheSuatChieu: 'seat-1' }],
+      });
+
+      await expect(
+        bookingDomainService.finalizeBookingRefundApproved(
+          mockTx as unknown as Prisma.TransactionClient,
+          { maPhieuDat: 'booking-checked-in', allowFromPaid: true },
+        ),
+      ).rejects.toThrow(BadRequestError);
 
       await bookingDomainService.restoreBookingFromRejectedRefund(
         mockTx as unknown as Prisma.TransactionClient,

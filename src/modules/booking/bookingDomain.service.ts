@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Prisma, Role } from '@prisma/client';
 import { REFUND_CUTOFF_MINUTES } from '../../shared/booking.constants';
 import { milliseconds } from '../../shared/time';
 import { BadRequestError, NotFoundError } from '../../utils/errors';
@@ -180,9 +180,15 @@ const confirmBookingFromPayment = async (
 
 const releaseFailedBookingSeatsTx = async (
   tx: Prisma.TransactionClient,
-  params: { maPhieuDat: string; seatIds: string[]; expectedOwner: string | null; isCounterSale: boolean },
+  params: {
+    maPhieuDat: string;
+    seatIds: string[];
+    expectedOwner: string | null;
+    isCounterSale: boolean;
+    bookingHetHanLuc: Date | null;
+  },
 ): Promise<void> => {
-  const { maPhieuDat, seatIds, expectedOwner, isCounterSale } = params;
+  const { maPhieuDat, seatIds, expectedOwner, isCounterSale, bookingHetHanLuc } = params;
   if (expectedOwner) {
     await tx.gheSuatChieu.updateMany({
       where: {
@@ -200,6 +206,8 @@ const releaseFailedBookingSeatsTx = async (
       where: {
         MaGheSuatChieu: { in: seatIds },
         TrangThai: 'DANG_GIU',
+        TaiKhoanGiu: { is: { VaiTro: Role.ADMIN } },
+        ...(bookingHetHanLuc && { ThoiGianGiuGhe: { lte: bookingHetHanLuc } }),
         ChiTietDatVes: {
           none: {
             MaPhieuDat: { not: maPhieuDat },
@@ -240,6 +248,7 @@ const failBookingFromPayment = async (
     seatIds,
     expectedOwner: params.maTaiKhoan ?? booking.KhachHang?.MaTaiKhoan ?? null,
     isCounterSale: booking.KenhDat === 'TAI_QUAY' && booking.MaKhachHang === null,
+    bookingHetHanLuc: booking.HetHanLuc ?? null,
   });
 };
 
@@ -315,13 +324,17 @@ const cancelRefundedBookingAndReleaseSeatsTx = async (
   seatIds: string[],
   allowFromPaid: boolean,
 ): Promise<void> => {
-  await tx.phieuDatVe.updateMany({
+  const updated = await tx.phieuDatVe.updateMany({
     where: {
       MaPhieuDat: maPhieuDat,
+      DaCheckIn: false,
       TrangThai: { in: allowFromPaid ? ['CHO_HOAN_TIEN', 'DA_THANH_TOAN'] : ['CHO_HOAN_TIEN'] },
     },
     data: { TrangThai: 'DA_HUY' },
   });
+  if (updated.count !== 1) {
+    throw new BadRequestError('Vé đã check-in hoặc không ở trạng thái hợp lệ để hoàn tiền.');
+  }
 
   if (seatIds.length === 0) return;
 
@@ -352,6 +365,9 @@ const finalizeBookingRefundApproved = async (
   const booking = await findBookingWithSeatsForDomainTx(tx, maPhieuDat);
   if (!booking || !booking.KhaDung || booking.TrangThai === 'HET_HAN' || booking.TrangThai === 'DA_HUY') {
     return;
+  }
+  if (booking.DaCheckIn) {
+    throw new BadRequestError('Vé đã check-in nên không thể hoàn tiền.');
   }
 
   const canFinalize =

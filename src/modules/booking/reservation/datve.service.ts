@@ -642,16 +642,6 @@ const cancelPaidBookingWithRefundRequest = async (
     throw new BadRequestError('Thông tin tài khoản ngân hàng để hoàn tiền không được để trống.');
   }
 
-  const pendingRefund = await findPendingRefundRequest(maPhieuDat);
-  if (pendingRefund) {
-    throw new BadRequestError('Yêu cầu hoàn tiền cho phiếu đặt vé này đang được xử lý.');
-  }
-
-  const successfulTx = await findSuccessfulTransactionByBooking(maPhieuDat);
-  if (!successfulTx) {
-    throw new BadRequestError('Không tìm thấy giao dịch thanh toán thành công cho phiếu đặt vé này.');
-  }
-
   const lyDo = lyDoHoan || 'Khách hàng hủy vé';
   const now = new Date();
   await prisma.$transaction(async (tx) => {
@@ -660,6 +650,17 @@ const cancelPaidBookingWithRefundRequest = async (
       maKhachHang,
       now,
     });
+
+    const pendingRefund = await findPendingRefundRequest(maPhieuDat, tx);
+    if (pendingRefund) {
+      throw new BadRequestError('Yêu cầu hoàn tiền cho phiếu đặt vé này đang được xử lý.');
+    }
+
+    const successfulTx = await findSuccessfulTransactionByBooking(maPhieuDat, tx);
+    if (!successfulTx) {
+      throw new BadRequestError('Không tìm thấy giao dịch thanh toán thành công cho phiếu đặt vé này.');
+    }
+
     await createRefundRequest(tx, successfulTx.MaGiaoDich, tongTien, lyDo, bankInfo);
   });
 
