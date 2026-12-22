@@ -69,6 +69,9 @@ export const getSeatMap = asyncHandler(async (req: Request, res: Response) => {
   return sendSuccess(res, 'Lấy sơ đồ ghế thành công', seatMap);
 });
 
+/**
+ * PATCH /api/v1/admin/suat-chieu/:maSuatChieu/ghe/bao-tri
+ */
 export const capNhatBaoTriGheSuatChieu = asyncHandler(async (req: Request, res: Response) => {
   const { maSuatChieu } = req.params as { maSuatChieu: string };
   const input = req.body as ToggleSeatMaintenanceInput;

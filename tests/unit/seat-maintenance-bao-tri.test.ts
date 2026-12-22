@@ -40,14 +40,24 @@ jest.mock('../../src/modules/showtime/core/suatchieu.repository', () => ({
   findShowtimeForSeatMap: mockFindShowtimeForSeatMap,
 }));
 
+jest.mock('../../src/modules/operational-settings', () => ({
+  operationalSettings: {
+    get: jest.fn(),
+  },
+}));
+
+import type { NextFunction, Request, Response } from 'express';
 import { BadRequestError } from '../../src/utils/errors';
 import { toggleSeatMaintenanceSchema } from '../../src/modules/showtime/core/suatchieu.validator';
+import showtimeAdminRouter from '../../src/modules/showtime/core/suatchieu.admin.routes';
+import * as showtimeController from '../../src/modules/showtime/core/suatchieu.controller';
 import {
   getSeatMap,
   toggleSeatMaintenanceService,
 } from '../../src/modules/showtime/core/suatchieu.service';
 import { holdSeats } from '../../src/modules/showtime/core/ghesuatchieu.repository';
 import { validateNoSingleSeatGap } from '../../src/modules/booking/reservation/seatGap';
+import { createCounterSale } from '../../src/modules/booking/counter-sale/counterSale.service';
 
 describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
   beforeEach(() => {
@@ -307,6 +317,144 @@ describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
           now,
         }),
       ).toThrow('B4');
+    });
+
+    it('rejects BAO_TRI or room-disabled seats in createCounterSale', async () => {
+      const futureDate = new Date(Date.now() + 2 * 60 * 60 * 1000);
+      mockPrisma.suatChieu.findFirst.mockResolvedValue({
+        MaSuatChieu: 'show-1',
+        NgayChieu: futureDate,
+        GioChieu: futureDate,
+        KhaDung: true,
+      });
+      mockTx.$queryRaw.mockResolvedValue([{ MaGheSuatChieu: 'gsc-bao-tri' }]);
+      mockTx.gheSuatChieu.findMany
+        .mockResolvedValueOnce([]) // releaseExpiredHolds candidate seats
+        .mockResolvedValueOnce([
+          {
+            MaGheSuatChieu: 'gsc-bao-tri',
+            TrangThai: TrangThaiGheSuatChieu.BAO_TRI,
+            GiaVe: new Prisma.Decimal(80000),
+            Ghe: { ViTriDay: 'A', ViTriCot: 1, DoRongCot: 1 },
+          },
+        ]);
+
+      await expect(
+        createCounterSale(
+          {
+            MaSuatChieu: 'show-1',
+            DanhSachMaGheSuatChieu: ['gsc-bao-tri'],
+            PhuongThucThanhToan: 'TIEN_MAT',
+          },
+          'admin-1',
+        ),
+      ).rejects.toThrow(BadRequestError);
+    });
+  });
+
+  describe('existing GheSuatChieu with room-disabled Ghe, legacy unlock, and admin route/controller', () => {
+    it('maps an existing GheSuatChieu with Ghe.KhaDung=false to BAO_TRI in getSeatMap', async () => {
+      const loaiGhe = { MaLoaiGhe: 'lg-1', TenLoaiGhe: 'Thường', PhuThu: new Prisma.Decimal(0) };
+      mockFindShowtimeForSeatMap.mockResolvedValue({
+        MaSuatChieu: 'show-1',
+        NgayChieu: new Date('2026-12-25T00:00:00Z'),
+        GioChieu: new Date('1970-01-01T10:00:00Z'),
+        GiaVeGoc: new Prisma.Decimal(50000),
+        Phim: { MaPhim: 'm-1', TenPhim: 'Film', ThoiLuong: 120, GioiHanTuoi: 'P' },
+        LoaiNgay: { PhuThu: new Prisma.Decimal(0) },
+        PhongChieu: {
+          MaPhong: 'room-1',
+          TenPhong: 'Room 1',
+          LoaiPhong: { MaLoaiPhong: 'lp-1', TenLoaiPhong: '2D', PhuThu: new Prisma.Decimal(0) },
+          SoDoGhe: { MaSoDo: 'sd-1', SoHang: 1, SoCot: 1, CauTruc: null },
+          Ghes: [],
+        },
+        GheSuatChieus: [
+          {
+            MaGheSuatChieu: 'gsc-1',
+            MaGhe: 'g-1',
+            TrangThai: TrangThaiGheSuatChieu.TRONG,
+            KhaDung: true,
+            ThoiGianGiuGhe: null,
+            Ghe: {
+              ViTriDay: 'A',
+              ViTriCot: 1,
+              DoRongCot: 1,
+              SucChua: 1,
+              MaLoaiGhe: 'lg-1',
+              KhaDung: false,
+              LoaiGhe: loaiGhe,
+            },
+          },
+        ],
+      });
+
+      const seatMap = await getSeatMap('show-1');
+      expect(seatMap.Ghe[0].TrangThai).toBe('BAO_TRI');
+    });
+
+    it('unlocks legacy TRONG seats with KhaDung=false when BaoTri=false', async () => {
+      mockPrisma.suatChieu.findFirst.mockResolvedValue({ MaSuatChieu: 'show-1', KhaDung: true });
+      mockTx.$queryRaw.mockResolvedValue([{ MaGheSuatChieu: 'gsc-legacy' }]);
+      mockTx.gheSuatChieu.findFirst.mockResolvedValueOnce(null);
+      mockTx.gheSuatChieu.updateMany.mockResolvedValueOnce({ count: 1 });
+      mockTx.gheSuatChieu.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ MaGheSuatChieu: 'gsc-legacy', TrangThai: 'TRONG' }]);
+
+      const unlocked = await toggleSeatMaintenanceService('show-1', {
+        DanhSachMaGheSuatChieu: ['gsc-legacy'],
+        BaoTri: false,
+      });
+
+      expect(unlocked.DanhSachGhe).toEqual([{ MaGheSuatChieu: 'gsc-legacy', TrangThai: 'TRONG' }]);
+      expect(mockTx.gheSuatChieu.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            OR: [
+              { TrangThai: TrangThaiGheSuatChieu.BAO_TRI },
+              { TrangThai: TrangThaiGheSuatChieu.TRONG, KhaDung: false },
+            ],
+          }),
+        }),
+      );
+    });
+
+    it('registers PATCH /:maSuatChieu/ghe/bao-tri route and responds via capNhatBaoTriGheSuatChieu', async () => {
+      const routeLayer = (showtimeAdminRouter.stack as Array<{ route?: { path: string; methods: Record<string, boolean> } }>)
+        .find((layer) => layer.route?.path === '/:maSuatChieu/ghe/bao-tri');
+      expect(routeLayer?.route?.methods.patch).toBe(true);
+
+      mockPrisma.suatChieu.findFirst.mockResolvedValue({ MaSuatChieu: 'show-1', KhaDung: true });
+      mockTx.$queryRaw.mockResolvedValue([{ MaGheSuatChieu: 'gsc-1' }]);
+      mockTx.gheSuatChieu.updateMany.mockResolvedValueOnce({ count: 1 });
+      mockTx.gheSuatChieu.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ MaGheSuatChieu: 'gsc-1', TrangThai: 'BAO_TRI' }]);
+
+      const status = jest.fn().mockReturnThis();
+      const json = jest.fn();
+      const next = jest.fn() as jest.MockedFunction<NextFunction>;
+      const req = {
+        params: { maSuatChieu: 'show-1' },
+        body: { DanhSachMaGheSuatChieu: ['gsc-1'], BaoTri: true },
+      } as unknown as Request;
+      const res = { status, json } as unknown as Response;
+
+      showtimeController.capNhatBaoTriGheSuatChieu(req, res, next);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(next).not.toHaveBeenCalled();
+      expect(status).toHaveBeenCalledWith(200);
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: true,
+          data: {
+            MaSuatChieu: 'show-1',
+            DanhSachGhe: [{ MaGheSuatChieu: 'gsc-1', TrangThai: 'BAO_TRI' }],
+          },
+        }),
+      );
     });
   });
 });

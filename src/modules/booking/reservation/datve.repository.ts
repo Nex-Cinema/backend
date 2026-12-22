@@ -54,6 +54,7 @@ export const findHeldSeatsForPayment = async (
       MaTaiKhoanGiu: maTaiKhoan,
       ThoiGianGiuGhe: { gte: now },
       KhaDung: true,
+      Ghe: { KhaDung: true },
     },
     include: {
       Ghe: true,

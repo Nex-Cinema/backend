@@ -396,57 +396,89 @@ const resolveShowtimeSeatStatus = (
   };
 };
 
+type SeatMapShowtime = NonNullable<Awaited<ReturnType<typeof findShowtimeForSeatMap>>>;
+
+const mapShowtimeSeatEntry = (
+  gsc: SeatMapShowtime['GheSuatChieus'][number],
+  basePrice: number,
+  roomSurcharge: number,
+  daySurcharge: number,
+  now: Date,
+): SeatMapRowData => {
+  const seatSurcharge = Number(gsc.Ghe.LoaiGhe.PhuThu);
+  const { finalStatus, finalExpiry } = resolveShowtimeSeatStatus(gsc, now);
+  return {
+    MaGheSuatChieu: gsc.MaGheSuatChieu,
+    MaGhe: gsc.MaGhe,
+    TenGhe: formatSeatLabel(gsc.Ghe.ViTriDay, gsc.Ghe.ViTriCot, gsc.Ghe.DoRongCot),
+    LoaiGhe: gsc.Ghe.MaLoaiGhe,
+    SoThuTu: gsc.Ghe.ViTriCot,
+    DoRongCot: gsc.Ghe.DoRongCot,
+    SucChua: gsc.Ghe.SucChua,
+    TenLoaiGhe: gsc.Ghe.LoaiGhe.TenLoaiGhe,
+    GiaPhuThuLoaiGhe: seatSurcharge,
+    TrangThai: finalStatus,
+    ThoiGianGiuGhe: finalExpiry,
+    GiaVeTinhToan: calculateSeatPrice(basePrice, roomSurcharge, daySurcharge, seatSurcharge, gsc.Ghe.SucChua),
+    _row: gsc.Ghe.ViTriDay,
+  };
+};
+
+const mapRoomMaintenanceSeatEntry = (
+  ghe: SeatMapShowtime['PhongChieu']['Ghes'][number],
+  basePrice: number,
+  roomSurcharge: number,
+  daySurcharge: number,
+): SeatMapRowData => {
+  const seatSurcharge = Number(ghe.LoaiGhe.PhuThu);
+  return {
+    MaGheSuatChieu: null,
+    MaGhe: ghe.MaGhe,
+    TenGhe: formatSeatLabel(ghe.ViTriDay, ghe.ViTriCot, ghe.DoRongCot),
+    LoaiGhe: ghe.MaLoaiGhe,
+    SoThuTu: ghe.ViTriCot,
+    DoRongCot: ghe.DoRongCot,
+    SucChua: ghe.SucChua,
+    TenLoaiGhe: ghe.LoaiGhe.TenLoaiGhe,
+    GiaPhuThuLoaiGhe: seatSurcharge,
+    TrangThai: TrangThaiGheSuatChieu.BAO_TRI,
+    ThoiGianGiuGhe: null,
+    GiaVeTinhToan: calculateSeatPrice(basePrice, roomSurcharge, daySurcharge, seatSurcharge, ghe.SucChua),
+    _row: ghe.ViTriDay,
+  };
+};
+
 const buildSeatMapEntries = (
-  sc: NonNullable<Awaited<ReturnType<typeof findShowtimeForSeatMap>>>,
+  sc: SeatMapShowtime,
   basePrice: number,
   roomSurcharge: number,
   daySurcharge: number,
   now: Date,
 ) => {
   const showtimeSeatIdsByGhe = new Set(sc.GheSuatChieus.map((gsc) => gsc.MaGhe));
-  const entries: SeatMapRowData[] = sc.GheSuatChieus.map((gsc) => {
-    const seatSurcharge = Number(gsc.Ghe.LoaiGhe.PhuThu);
-    const { finalStatus, finalExpiry } = resolveShowtimeSeatStatus(gsc, now);
-    return {
-      MaGheSuatChieu: gsc.MaGheSuatChieu,
-      MaGhe: gsc.MaGhe,
-      TenGhe: formatSeatLabel(gsc.Ghe.ViTriDay, gsc.Ghe.ViTriCot, gsc.Ghe.DoRongCot),
-      LoaiGhe: gsc.Ghe.MaLoaiGhe,
-      SoThuTu: gsc.Ghe.ViTriCot,
-      DoRongCot: gsc.Ghe.DoRongCot,
-      SucChua: gsc.Ghe.SucChua,
-      TenLoaiGhe: gsc.Ghe.LoaiGhe.TenLoaiGhe,
-      GiaPhuThuLoaiGhe: seatSurcharge,
-      TrangThai: finalStatus,
-      ThoiGianGiuGhe: finalExpiry,
-      GiaVeTinhToan: calculateSeatPrice(basePrice, roomSurcharge, daySurcharge, seatSurcharge, gsc.Ghe.SucChua),
-      _row: gsc.Ghe.ViTriDay,
-    };
-  });
+  const entries = sc.GheSuatChieus.map((gsc) =>
+    mapShowtimeSeatEntry(gsc, basePrice, roomSurcharge, daySurcharge, now),
+  );
 
   for (const ghe of sc.PhongChieu.Ghes ?? []) {
-    if (ghe.KhaDung || showtimeSeatIdsByGhe.has(ghe.MaGhe)) continue;
-    const seatSurcharge = Number(ghe.LoaiGhe.PhuThu);
-    entries.push({
-      MaGheSuatChieu: null,
-      MaGhe: ghe.MaGhe,
-      TenGhe: formatSeatLabel(ghe.ViTriDay, ghe.ViTriCot, ghe.DoRongCot),
-      LoaiGhe: ghe.MaLoaiGhe,
-      SoThuTu: ghe.ViTriCot,
-      DoRongCot: ghe.DoRongCot,
-      SucChua: ghe.SucChua,
-      TenLoaiGhe: ghe.LoaiGhe.TenLoaiGhe,
-      GiaPhuThuLoaiGhe: seatSurcharge,
-      TrangThai: TrangThaiGheSuatChieu.BAO_TRI,
-      ThoiGianGiuGhe: null,
-      GiaVeTinhToan: calculateSeatPrice(basePrice, roomSurcharge, daySurcharge, seatSurcharge, ghe.SucChua),
-      _row: ghe.ViTriDay,
-    });
+    if (!ghe.KhaDung && !showtimeSeatIdsByGhe.has(ghe.MaGhe)) {
+      entries.push(mapRoomMaintenanceSeatEntry(ghe, basePrice, roomSurcharge, daySurcharge));
+    }
   }
 
   return entries
     .sort((a, b) => a._row.localeCompare(b._row) || a.SoThuTu - b.SoThuTu)
     .map(({ _row, ...seat }) => seat);
+};
+
+const computeShowtimeEndTime = (sc: SeatMapShowtime): Date => {
+  const rawEnd = (sc as { GioKetThuc?: Date | string }).GioKetThuc;
+  if (rawEnd) {
+    return new Date(rawEnd);
+  }
+  const end = new Date(sc.GioChieu);
+  end.setMinutes(end.getMinutes() + sc.Phim.ThoiLuong);
+  return end;
 };
 
 /**
@@ -461,25 +493,16 @@ export const getSeatMap = async (maSuatChieu: string) => {
     throw new NotFoundError(`Không tìm thấy suất chiếu với mã: ${maSuatChieu}`);
   }
 
-  let gioKetThuc = (sc as any).GioKetThuc;
-  if (!gioKetThuc) {
-    gioKetThuc = new Date(sc.GioChieu);
-    gioKetThuc.setMinutes(gioKetThuc.getMinutes() + sc.Phim.ThoiLuong);
-  } else {
-    gioKetThuc = new Date(gioKetThuc);
-  }
-
   const basePrice = Number(sc.GiaVeGoc);
   const roomSurcharge = Number(sc.PhongChieu.LoaiPhong.PhuThu);
   const daySurcharge = Number(sc.LoaiNgay.PhuThu);
-  const ghes = buildSeatMapEntries(sc, basePrice, roomSurcharge, daySurcharge, now);
 
   return {
     SuatChieu: {
       MaSuatChieu: sc.MaSuatChieu,
       NgayChieu: sc.NgayChieu,
       GioChieu: sc.GioChieu,
-      GioKetThuc: gioKetThuc,
+      GioKetThuc: computeShowtimeEndTime(sc),
       GiaVeGoc: basePrice,
     },
     Phim: {
@@ -488,10 +511,7 @@ export const getSeatMap = async (maSuatChieu: string) => {
       ThoiLuong: sc.Phim.ThoiLuong,
       GioiHanTuoi: sc.Phim.GioiHanTuoi,
     },
-    PhongChieu: {
-      MaPhongChieu: sc.PhongChieu.MaPhong,
-      TenPhong: sc.PhongChieu.TenPhong,
-    },
+    PhongChieu: { MaPhongChieu: sc.PhongChieu.MaPhong, TenPhong: sc.PhongChieu.TenPhong },
     LoaiPhong: {
       MaLoaiPhong: sc.PhongChieu.LoaiPhong.MaLoaiPhong,
       TenLoaiPhong: sc.PhongChieu.LoaiPhong.TenLoaiPhong,
@@ -503,7 +523,7 @@ export const getSeatMap = async (maSuatChieu: string) => {
       TongCot: sc.PhongChieu.SoDoGhe.SoCot,
       CauTruc: sc.PhongChieu.SoDoGhe.CauTruc,
     },
-    Ghe: ghes,
+    Ghe: buildSeatMapEntries(sc, basePrice, roomSurcharge, daySurcharge, now),
   };
 };
 
@@ -556,8 +576,11 @@ const unlockSeatsFromMaintenanceTx = async (
     where: {
       MaSuatChieu: maSuatChieu,
       MaGheSuatChieu: { in: sortedSeatIds },
-      TrangThai: TrangThaiGheSuatChieu.BAO_TRI,
       Ghe: { KhaDung: true },
+      OR: [
+        { TrangThai: TrangThaiGheSuatChieu.BAO_TRI },
+        { TrangThai: TrangThaiGheSuatChieu.TRONG, KhaDung: false },
+      ],
     },
     data: {
       TrangThai: TrangThaiGheSuatChieu.TRONG,
