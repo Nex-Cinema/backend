@@ -21,6 +21,8 @@ describe('🎟️ Seat Map and Hold Integration Tests', () => {
   let movie: any;
   let seat1: any;
   let seat2: any;
+  let seat3: any;
+  let seat4: any;
   
   beforeAll(async () => {
     await cleanupTestData();
@@ -86,6 +88,12 @@ describe('🎟️ Seat Map and Hold Integration Tests', () => {
     const g2 = await prisma.ghe.create({
       data: { ViTriDay: 'A', ViTriCot: 2, MaPhong: phong.MaPhong, MaLoaiGhe: loaiGhe.MaLoaiGhe },
     });
+    const g3 = await prisma.ghe.create({
+      data: { ViTriDay: 'A', ViTriCot: 3, MaPhong: phong.MaPhong, MaLoaiGhe: loaiGhe.MaLoaiGhe },
+    });
+    const g4 = await prisma.ghe.create({
+      data: { ViTriDay: 'A', ViTriCot: 4, MaPhong: phong.MaPhong, MaLoaiGhe: loaiGhe.MaLoaiGhe },
+    });
 
     // Create a future showtime
     const date = new Date();
@@ -108,7 +116,7 @@ describe('🎟️ Seat Map and Hold Integration Tests', () => {
         MaSuatChieu: showtime.MaSuatChieu,
         MaGhe: g1.MaGhe,
         TrangThai: 'TRONG',
-        GiaVe: 60000.0,
+        GiaVe: 105000.0,
       },
     });
     seat2 = await prisma.gheSuatChieu.create({
@@ -116,7 +124,23 @@ describe('🎟️ Seat Map and Hold Integration Tests', () => {
         MaSuatChieu: showtime.MaSuatChieu,
         MaGhe: g2.MaGhe,
         TrangThai: 'TRONG',
-        GiaVe: 60000.0,
+        GiaVe: 105000.0,
+      },
+    });
+    seat3 = await prisma.gheSuatChieu.create({
+      data: {
+        MaSuatChieu: showtime.MaSuatChieu,
+        MaGhe: g3.MaGhe,
+        TrangThai: 'TRONG',
+        GiaVe: 105000.0,
+      },
+    });
+    seat4 = await prisma.gheSuatChieu.create({
+      data: {
+        MaSuatChieu: showtime.MaSuatChieu,
+        MaGhe: g4.MaGhe,
+        TrangThai: 'TRONG',
+        GiaVe: 105000.0,
       },
     });
   });
@@ -129,7 +153,7 @@ describe('🎟️ Seat Map and Hold Integration Tests', () => {
       expect(res.body.success).toBe(true);
       expect(res.body.data.SuatChieu.MaSuatChieu).toBe(showtime.MaSuatChieu);
       expect(res.body.data.PhongChieu.TenPhong).toBe('IMAX Room');
-      expect(res.body.data.Ghe).toHaveLength(2);
+      expect(res.body.data.Ghe).toHaveLength(4);
 
       // Verify calculated price: GiaVeGoc (60000) + LoaiPhong (20000) + LoaiNgay (10000) + LoaiGhe (15000) = 105000
       const scSeat = res.body.data.Ghe[0];
@@ -719,7 +743,7 @@ describe('🎟️ Seat Map and Hold Integration Tests', () => {
       const dbBooking = await prisma.phieuDatVe.findUnique({
         where: { MaPhieuDat: bookingId },
       });
-      expect(dbBooking?.TrangThai).toBe('DA_HUY');
+      expect(dbBooking?.TrangThai).toBe('CHO_HOAN_TIEN');
     });
 
     it('8. Cancelling paid booking creates LICHSUHOANTIEN with CHO_XU_LY', async () => {
