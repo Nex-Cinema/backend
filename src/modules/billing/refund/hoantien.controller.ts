@@ -6,6 +6,7 @@ import {
   RefundRequestInput,
   RefundListQueryInput,
   AdminRefundQueryInput,
+  AdminRefundRejectInput,
 } from './hoantien.validator';
 
 /**
@@ -82,7 +83,8 @@ export const approveRefundRequestAdmin = asyncHandler(async (req: Request, res: 
  */
 export const rejectRefundRequestAdmin = asyncHandler(async (req: Request, res: Response) => {
   const { maHoanTien } = req.params as { maHoanTien: string };
-  const result = await hoanTienService.rejectRefundRequestAdmin(maHoanTien);
+  const { LyDoTuChoi } = req.body as AdminRefundRejectInput;
+  const result = await hoanTienService.rejectRefundRequestAdmin(maHoanTien, LyDoTuChoi);
 
   return sendSuccess(res, 'Từ chối yêu cầu hoàn tiền thành công', result);
 });

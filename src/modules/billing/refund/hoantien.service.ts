@@ -1,9 +1,6 @@
 import { identityQueries } from '../../identity';
-import { bookingQueries } from '../../booking';
 import {
-  findSuccessfulTransactionByBooking,
-  findPendingRefundByBooking,
-  createRefundRequest,
+  createCustomerRefundRequest,
   findRefundRequestsByCustomer,
   countRefundRequestsByCustomer,
   findRefundRequestsAdmin,
@@ -13,18 +10,17 @@ import {
   rejectRefundRequest,
 } from './hoantien.repository';
 import { BadRequestError, NotFoundError } from '../../../utils/errors';
-import { combineShowtimeDateTime } from '../../../utils/showtimeDateTime';
-
-const { findCustomerByAccountId } = identityQueries;
-const { findBookingForCustomer } = bookingQueries;
 import {
   RefundRequestInput,
   RefundListQueryInput,
   AdminRefundQueryInput,
 } from './hoantien.validator';
 
+const { findCustomerByAccountId } = identityQueries;
+
 /**
- * Customer submits a refund request for a booking
+ * Customer submits a refund request for a paid booking.
+ * Transitions `PhieuDatVe` from `DA_THANH_TOAN` to `CHO_HOAN_TIEN` atomically.
  */
 export const yeuCauHoanTien = async (maTaiKhoan: string, input: RefundRequestInput) => {
   const customer = await findCustomerByAccountId(maTaiKhoan);
@@ -32,64 +28,24 @@ export const yeuCauHoanTien = async (maTaiKhoan: string, input: RefundRequestInp
     throw new BadRequestError('Tài khoản không phải là khách hàng hợp lệ.');
   }
 
-  // Find booking and ensure it belongs to customer
-  const booking = await findBookingForCustomer(input.MaPhieuDat, customer.MaKhachHang);
-  if (!booking) {
-    throw new NotFoundError(`Không tìm thấy phiếu đặt vé với mã: ${input.MaPhieuDat}`);
-  }
-
-  if (booking.DaCheckIn) {
-    throw new BadRequestError('Vé đã check-in nên không thể yêu cầu hoàn tiền.');
-  }
-
-  // Check booking status (must be paid or cancelled already)
-  if (booking.TrangThai !== 'DA_THANH_TOAN' && booking.TrangThai !== 'DA_HUY') {
-    throw new BadRequestError('Chỉ có thể yêu cầu hoàn tiền cho vé đã thanh toán hoặc đã hủy.');
-  }
-
-  // Check showtime has not started yet
-  const showtime = booking.ChiTietDatVes[0]?.GheSuatChieu?.SuatChieu;
-  if (!showtime) {
-    throw new BadRequestError('Thông tin suất chiếu không hợp lệ.');
-  }
-
-  const now = new Date();
-  const showtimeStart = combineShowtimeDateTime(showtime.NgayChieu, showtime.GioChieu);
-
-  if (showtimeStart <= now) {
-    throw new BadRequestError('Suất chiếu đã bắt đầu hoặc đã diễn ra, không thể yêu cầu hoàn tiền.');
-  }
-
-  // Prevent duplicate pending refund request
-  const pendingRefund = await findPendingRefundByBooking(input.MaPhieuDat);
-  if (pendingRefund) {
-    throw new BadRequestError('Đã tồn tại yêu cầu hoàn tiền đang chờ xử lý cho phiếu đặt vé này.');
-  }
-
-  // Find successful transaction
-  const successfulTx = await findSuccessfulTransactionByBooking(input.MaPhieuDat);
-  if (!successfulTx) {
-    throw new BadRequestError('Không tìm thấy giao dịch thanh toán thành công cho phiếu đặt vé này.');
-  }
-
-  // Create refund request using transaction (sets booking to DA_HUY + creates LichSuHoanTien)
-  const refund = await createRefundRequest(
-    input.MaPhieuDat,
-    successfulTx.MaGiaoDich,
-    Number(successfulTx.SoTien),
-    input.LyDo,
-    {
+  const refund = await createCustomerRefundRequest({
+    maPhieuDat: input.MaPhieuDat,
+    maKhachHang: customer.MaKhachHang,
+    lyDo: input.LyDo,
+    bankInfo: {
       TenNganHang: input.TenNganHang,
       SoTaiKhoan: input.SoTaiKhoan,
       TenChuTaiKhoan: input.TenChuTaiKhoan,
     },
-  );
+    now: new Date(),
+  });
 
   return {
     MaHoanTien: refund.MaHoanTien,
     MaGiaoDich: refund.MaGiaoDich,
     SoTienHoan: Number(refund.SoTienHoan),
     LyDo: refund.LyDo,
+    LyDoTuChoi: refund.LyDoTuChoi ?? null,
     TrangThai: refund.TrangThai,
     NgayHoanTien: refund.NgayHoanTien,
     NgayTao: refund.NgayTao,
@@ -133,6 +89,7 @@ export const getHoanTienCuaToi = async (maTaiKhoan: string, query: RefundListQue
       MaHoanTien: refund.MaHoanTien,
       SoTienHoan: Number(refund.SoTienHoan),
       LyDo: refund.LyDo,
+      LyDoTuChoi: refund.LyDoTuChoi ?? null,
       TrangThai: refund.TrangThai,
       NgayHoanTien: refund.NgayHoanTien,
       NgayTao: refund.NgayTao,
@@ -179,6 +136,7 @@ const mapAdminRefundRequest = (refund: any) => {
     MaGiaoDich: refund.MaGiaoDich,
     SoTienHoan: Number(refund.SoTienHoan),
     LyDo: refund.LyDo,
+    LyDoTuChoi: refund.LyDoTuChoi ?? null,
     TrangThai: refund.TrangThai,
     NgayHoanTien: refund.NgayHoanTien,
     NgayTao: refund.NgayTao,
@@ -307,7 +265,7 @@ export const approveRefundRequestAdmin = async (maHoanTien: string) => {
 /**
  * Reject a pending refund request
  */
-export const rejectRefundRequestAdmin = async (maHoanTien: string) => {
+export const rejectRefundRequestAdmin = async (maHoanTien: string, lyDoTuChoi: string) => {
   const refund = await findRefundRequestByIdAdmin(maHoanTien);
   if (!refund) {
     throw new NotFoundError(`Không tìm thấy yêu cầu hoàn tiền với mã: ${maHoanTien}`);
@@ -319,7 +277,7 @@ export const rejectRefundRequestAdmin = async (maHoanTien: string) => {
   }
 
   // Execute rejection
-  await rejectRefundRequest(maHoanTien);
+  await rejectRefundRequest(maHoanTien, lyDoTuChoi);
 
   // Retrieve updated refund request detail
   const updatedRefund = await findRefundRequestByIdAdmin(maHoanTien);
