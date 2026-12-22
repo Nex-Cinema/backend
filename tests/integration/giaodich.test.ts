@@ -115,11 +115,14 @@ describe('💳 Quản Lý Giao Dịch & Hoàn Tiền Integration Tests', () => {
       },
     });
 
+    const isPending = bookingStatus === TrangThaiPhieuDatVe.CHO_THANH_TOAN;
     const seatShowtime = await prisma.gheSuatChieu.create({
       data: {
         MaSuatChieu: showtime.MaSuatChieu,
         MaGhe: seat.MaGhe,
-        TrangThai: TrangThaiGheSuatChieu.DA_DAT,
+        TrangThai: isPending ? TrangThaiGheSuatChieu.DANG_GIU : TrangThaiGheSuatChieu.DA_DAT,
+        MaTaiKhoanGiu: isPending ? testCustomerUser.MaTaiKhoan : null,
+        ThoiGianGiuGhe: isPending ? new Date(Date.now() + 10 * 60 * 1000) : null,
         GiaVe: 50000,
       },
     });
@@ -222,17 +225,39 @@ describe('💳 Quản Lý Giao Dịch & Hoàn Tiền Integration Tests', () => {
       expect(res.status).toBe(200);
       expect(res.body.data.TrangThai).toBe(TrangThaiPhieuDatVe.DA_HUY);
 
-      // Verify seat is released
+      // Verify seat is released cleanly
       const dbSeat = await prisma.gheSuatChieu.findUnique({
         where: { MaGheSuatChieu: seatShowtime.MaGheSuatChieu },
       });
       expect(dbSeat?.TrangThai).toBe(TrangThaiGheSuatChieu.TRONG);
+      expect(dbSeat?.ThoiGianGiuGhe).toBeNull();
+      expect(dbSeat?.MaTaiKhoanGiu).toBeNull();
 
       // Verify transaction marked as failed
       const dbTransaction = await prisma.giaoDich.findFirst({
         where: { MaPhieuDat: booking.MaPhieuDat },
       });
       expect(dbTransaction?.TrangThai).toBe(TrangThaiGiaoDich.THAT_BAI);
+    });
+
+    it('should reject cancelling DA_THANH_TOAN or CHO_HOAN_TIEN bookings via /huy', async () => {
+      const { booking: paidBooking } = await setupTestData(
+        TrangThaiPhieuDatVe.DA_THANH_TOAN,
+        TrangThaiGiaoDich.THANH_CONG,
+      );
+      const paidRes = await request(app)
+        .patch(`/api/v1/admin/giao-dich/phieu-dat/${paidBooking.MaPhieuDat}/huy`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(paidRes.status).toBe(400);
+
+      const { booking: pendingRefundBooking } = await setupTestData(
+        TrangThaiPhieuDatVe.CHO_HOAN_TIEN,
+        TrangThaiGiaoDich.THANH_CONG,
+      );
+      const pendingRefundRes = await request(app)
+        .patch(`/api/v1/admin/giao-dich/phieu-dat/${pendingRefundBooking.MaPhieuDat}/huy`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(pendingRefundRes.status).toBe(400);
     });
   });
 
@@ -309,6 +334,32 @@ describe('💳 Quản Lý Giao Dịch & Hoàn Tiền Integration Tests', () => {
 
       expect(res.status).toBe(400);
       expect(res.body.message).toContain('không ở trạng thái thành công');
+    });
+
+    it('should refund duplicate payment without cancelling the valid paid booking', async () => {
+      const { transaction: tx1, booking, seatShowtime } = await setupTestData(
+        TrangThaiPhieuDatVe.DA_THANH_TOAN,
+        TrangThaiGiaoDich.THANH_CONG,
+      );
+      const tx2 = await prisma.giaoDich.create({
+        data: {
+          MaPhieuDat: booking.MaPhieuDat,
+          PhuongThuc: PhuongThucThanhToan.PAYOS,
+          SoTien: 50000,
+          TrangThai: TrangThaiGiaoDich.THANH_CONG,
+        },
+      });
+
+      const res = await request(app)
+        .post(`/api/v1/admin/giao-dich/${tx2.MaGiaoDich}/hoan-tien`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ SoTienHoan: 50000, LyDo: 'Hoàn tiền thanh toán trùng' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.TrangThai).toBe(TrangThaiGiaoDich.DA_HOAN_TIEN);
+      expect((await prisma.giaoDich.findUniqueOrThrow({ where: { MaGiaoDich: tx1.MaGiaoDich } })).TrangThai).toBe(TrangThaiGiaoDich.THANH_CONG);
+      expect((await prisma.phieuDatVe.findUniqueOrThrow({ where: { MaPhieuDat: booking.MaPhieuDat } })).TrangThai).toBe(TrangThaiPhieuDatVe.DA_THANH_TOAN);
+      expect((await prisma.gheSuatChieu.findUniqueOrThrow({ where: { MaGheSuatChieu: seatShowtime.MaGheSuatChieu } })).TrangThai).toBe(TrangThaiGheSuatChieu.DA_DAT);
     });
   });
 });
