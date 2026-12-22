@@ -1,8 +1,10 @@
+import { Prisma } from '@prisma/client';
 import prisma from '../../../config/prisma';
 import { payOS } from '../../../utils/payos.util';
 import { env } from '../../../config/env';
 import { BadRequestError, NotFoundError } from '../../../utils/errors';
 import { identityQueries } from '../../identity';
+import { bookingDomainService, type IBookingDomainService } from '../../booking';
 import { assertPaymentGatewayAvailable } from '../gateway/paymentGateway.service';
 import {
   formatVNPayDateGmt7,
@@ -15,6 +17,195 @@ import {
 import * as paymentRepository from './payment.repository';
 
 const { findCustomerByAccountId } = identityQueries;
+
+export interface ProcessPaymentConfirmationParams {
+  maGiaoDich: string;
+  isSuccess: boolean;
+  maTaiKhoan?: string | null;
+  now?: Date;
+  bookingDomainService?: IBookingDomainService;
+}
+
+export type ProcessPaymentConfirmationResult =
+  | { outcome: 'CONFIRMED'; alreadyProcessed: false; maGiaoDich: string; maPhieuDat: string }
+  | { outcome: 'FAILED'; alreadyProcessed: false; maGiaoDich: string; maPhieuDat: string }
+  | { outcome: 'ALREADY_PROCESSED'; alreadyProcessed: true; maGiaoDich: string; maPhieuDat: string }
+  | {
+      outcome: 'LATE_PAYMENT_REFUND_CREATED';
+      alreadyProcessed: false;
+      maGiaoDich: string;
+      maPhieuDat: string;
+      refundCreated: boolean;
+      reason:
+        | 'TRANSACTION_ALREADY_FAILED'
+        | 'BOOKING_ALREADY_CONFIRMED'
+        | 'BOOKING_NOT_PENDING'
+        | 'SEAT_NO_LONGER_HELD';
+    };
+
+/**
+ * Unified, idempotent payment settlement used by PayOS webhook, PayOS status poll,
+ * VNPay IPN, and (in PR P3) VNPay querydr reconciliation.
+ * Always locks giao_dich -> phieu_dat_ve -> ghe_suat_chieu to match global lock order.
+ */
+export const processPaymentConfirmation = async (
+  params: ProcessPaymentConfirmationParams,
+): Promise<ProcessPaymentConfirmationResult> => {
+  const domainService = params.bookingDomainService ?? bookingDomainService;
+  const now = params.now ?? new Date();
+
+  return prisma.$transaction(
+    async (tx) => {
+      const stub = await tx.giaoDich.findUnique({
+        where: { MaGiaoDich: params.maGiaoDich },
+        select: { MaGiaoDich: true, MaPhieuDat: true },
+      });
+      if (!stub) {
+        return {
+          outcome: 'ALREADY_PROCESSED',
+          alreadyProcessed: true,
+          maGiaoDich: params.maGiaoDich,
+          maPhieuDat: '',
+        };
+      }
+
+      await paymentRepository.lockBookingTransactionsTx(tx, stub.MaPhieuDat);
+
+      const currentTx = await tx.giaoDich.findUnique({
+        where: { MaGiaoDich: params.maGiaoDich },
+        include: {
+          PhieuDatVe: {
+            include: {
+              KhachHang: true,
+            },
+          },
+        },
+      });
+      if (!currentTx || !currentTx.KhaDung) {
+        return {
+          outcome: 'ALREADY_PROCESSED',
+          alreadyProcessed: true,
+          maGiaoDich: params.maGiaoDich,
+          maPhieuDat: stub.MaPhieuDat,
+        };
+      }
+
+      if (currentTx.TrangThai === 'THANH_CONG' || currentTx.TrangThai === 'DA_HOAN_TIEN') {
+        return {
+          outcome: 'ALREADY_PROCESSED',
+          alreadyProcessed: true,
+          maGiaoDich: currentTx.MaGiaoDich,
+          maPhieuDat: currentTx.MaPhieuDat,
+        };
+      }
+
+      if (currentTx.TrangThai === 'THAT_BAI' && !params.isSuccess) {
+        return {
+          outcome: 'ALREADY_PROCESSED',
+          alreadyProcessed: true,
+          maGiaoDich: currentTx.MaGiaoDich,
+          maPhieuDat: currentTx.MaPhieuDat,
+        };
+      }
+
+      if (params.isSuccess) {
+        const previousStatus = currentTx.TrangThai;
+
+        await tx.giaoDich.update({
+          where: { MaGiaoDich: currentTx.MaGiaoDich },
+          data: {
+            TrangThai: 'THANH_CONG',
+            NgayGiaoDich: now,
+          },
+        });
+
+        if (previousStatus === 'THAT_BAI') {
+          const refund = await paymentRepository.createAutoRefundIfMissingTx(tx, {
+            maGiaoDich: currentTx.MaGiaoDich,
+            soTienHoan: currentTx.SoTien,
+            lyDo: 'Thanh toán thành công sau khi giao dịch hết hạn/bị hủy - cần hoàn tiền thủ công',
+          });
+          return {
+            outcome: 'LATE_PAYMENT_REFUND_CREATED',
+            alreadyProcessed: false,
+            maGiaoDich: currentTx.MaGiaoDich,
+            maPhieuDat: currentTx.MaPhieuDat,
+            refundCreated: refund.created,
+            reason: 'TRANSACTION_ALREADY_FAILED',
+          };
+        }
+
+        const effectiveAccountId =
+          params.maTaiKhoan ?? currentTx.PhieuDatVe.KhachHang?.MaTaiKhoan ?? null;
+        const confirmResult = await domainService.confirmBookingFromPayment(tx, {
+          maPhieuDat: currentTx.MaPhieuDat,
+          maTaiKhoan: effectiveAccountId,
+          now,
+        });
+
+        if (confirmResult.outcome === 'CONFIRMED') {
+          return {
+            outcome: 'CONFIRMED',
+            alreadyProcessed: false,
+            maGiaoDich: currentTx.MaGiaoDich,
+            maPhieuDat: currentTx.MaPhieuDat,
+          };
+        }
+
+        if (confirmResult.outcome === 'ALREADY_CONFIRMED') {
+          const refund = await paymentRepository.createAutoRefundIfMissingTx(tx, {
+            maGiaoDich: currentTx.MaGiaoDich,
+            soTienHoan: currentTx.SoTien,
+            lyDo: 'Thanh toán trùng cho phiếu đặt vé đã được thanh toán - cần hoàn tiền thủ công',
+          });
+          return {
+            outcome: 'LATE_PAYMENT_REFUND_CREATED',
+            alreadyProcessed: false,
+            maGiaoDich: currentTx.MaGiaoDich,
+            maPhieuDat: currentTx.MaPhieuDat,
+            refundCreated: refund.created,
+            reason: 'BOOKING_ALREADY_CONFIRMED',
+          };
+        }
+
+        const refund = await paymentRepository.createAutoRefundIfMissingTx(tx, {
+          maGiaoDich: currentTx.MaGiaoDich,
+          soTienHoan: currentTx.SoTien,
+          lyDo: 'Thanh toán quá hạn giữ ghế - cần hoàn tiền thủ công',
+        });
+        return {
+          outcome: 'LATE_PAYMENT_REFUND_CREATED',
+          alreadyProcessed: false,
+          maGiaoDich: currentTx.MaGiaoDich,
+          maPhieuDat: currentTx.MaPhieuDat,
+          refundCreated: refund.created,
+          reason: confirmResult.reason,
+        };
+      }
+
+      // Failure path for CHO_XU_LY
+      await tx.giaoDich.update({
+        where: { MaGiaoDich: currentTx.MaGiaoDich },
+        data: { TrangThai: 'THAT_BAI' },
+      });
+
+      const effectiveAccountId =
+        params.maTaiKhoan ?? currentTx.PhieuDatVe.KhachHang?.MaTaiKhoan ?? null;
+      await domainService.failBookingFromPayment(tx, {
+        maPhieuDat: currentTx.MaPhieuDat,
+        maTaiKhoan: effectiveAccountId,
+      });
+
+      return {
+        outcome: 'FAILED',
+        alreadyProcessed: false,
+        maGiaoDich: currentTx.MaGiaoDich,
+        maPhieuDat: currentTx.MaPhieuDat,
+      };
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+  );
+};
 
 const cancelStalePayosLinks = async (orderCodes: number[]): Promise<void> => {
   for (const orderCode of orderCodes) {
@@ -156,103 +347,32 @@ export const handleWebhook = async (webhookBody: any) => {
   }
 
   // 2. Find transaction in our DB
-  const transaction = await prisma.giaoDich.findFirst({
-    where: {
-      MaGiaoDichNgoai: orderCode.toString(),
-      KhaDung: true,
-    },
-    include: {
-      PhieuDatVe: {
-        include: {
-          ChiTietDatVes: true,
-        },
-      },
-    },
-  });
+  const transaction = await paymentRepository.findPayosTransactionByOrderCode(orderCode.toString());
 
   if (!transaction) {
     console.warn(`[PayOS Webhook] Không tìm thấy giao dịch cho orderCode: ${orderCode}`);
     return { success: true, message: 'Transaction not found, acknowledged' };
   }
 
-  // 3. Webhook idempotency check
-  if (transaction.TrangThai !== 'CHO_XU_LY') {
-    return { success: true, message: 'Transaction already processed' };
+  // 3. Verify webhook amount against stored transaction amount
+  if (!paymentRepository.isAmountMatchingVnd(Number(verifiedData.amount), transaction.SoTien)) {
+    console.warn(
+      `[PayOS Webhook] Lệch số tiền cho orderCode=${orderCode}: nhận=${verifiedData.amount}, mong đợi=${transaction.SoTien}`,
+    );
+    throw new BadRequestError('Số tiền thanh toán không khớp với giao dịch.');
   }
 
   const isPaid = verifiedData.code === '00';
+  const result = await processPaymentConfirmation({
+    maGiaoDich: transaction.MaGiaoDich,
+    isSuccess: isPaid,
+  });
 
-  if (isPaid) {
-    await prisma.$transaction(async (tx) => {
-      // Re-verify inside tx
-      const currentTx = await tx.giaoDich.findUnique({
-        where: { MaGiaoDich: transaction.MaGiaoDich },
-      });
-      if (!currentTx || currentTx.TrangThai !== 'CHO_XU_LY') return;
-
-      // Update transaction status
-      await tx.giaoDich.update({
-        where: { MaGiaoDich: transaction.MaGiaoDich },
-        data: {
-          TrangThai: 'THANH_CONG',
-          NgayGiaoDich: new Date(),
-        },
-      });
-
-      // Update booking status
-      await tx.phieuDatVe.update({
-        where: { MaPhieuDat: transaction.MaPhieuDat },
-        data: { TrangThai: 'DA_THANH_TOAN' },
-      });
-
-      // Convert seats to DA_DAT
-      const seatIds = transaction.PhieuDatVe.ChiTietDatVes.map((ct) => ct.MaGheSuatChieu);
-      await tx.gheSuatChieu.updateMany({
-        where: { MaGheSuatChieu: { in: seatIds } },
-        data: {
-          TrangThai: 'DA_DAT',
-          ThoiGianGiuGhe: null,
-          MaTaiKhoanGiu: null,
-        },
-      });
-    });
-  } else {
-    await prisma.$transaction(async (tx) => {
-      // Re-verify inside tx
-      const currentTx = await tx.giaoDich.findUnique({
-        where: { MaGiaoDich: transaction.MaGiaoDich },
-      });
-      if (!currentTx || currentTx.TrangThai !== 'CHO_XU_LY') return;
-
-      // Update transaction status
-      await tx.giaoDich.update({
-        where: { MaGiaoDich: transaction.MaGiaoDich },
-        data: { TrangThai: 'THAT_BAI' },
-      });
-
-      // Update booking status
-      await tx.phieuDatVe.update({
-        where: { MaPhieuDat: transaction.MaPhieuDat },
-        data: { TrangThai: 'DA_HUY' },
-      });
-
-      // Release seats back to TRONG only if they are still held (not DA_DAT)
-      const seatIds = transaction.PhieuDatVe.ChiTietDatVes.map((ct) => ct.MaGheSuatChieu);
-      await tx.gheSuatChieu.updateMany({
-        where: {
-          MaGheSuatChieu: { in: seatIds },
-          TrangThai: 'DANG_GIU',
-        },
-        data: {
-          TrangThai: 'TRONG',
-          ThoiGianGiuGhe: null,
-          MaTaiKhoanGiu: null,
-        },
-      });
-    });
-  }
-
-  return { success: true, message: 'Processed successfully' };
+  return {
+    success: true,
+    message: result.alreadyProcessed ? 'Transaction already processed' : 'Processed successfully',
+    outcome: result.outcome,
+  };
 };
 
 /**
@@ -262,26 +382,7 @@ export const checkPaymentStatus = async (maGiaoDich: string, maTaiKhoan: string,
   const customer = allowCounterSale ? null : await findCustomerByAccountId(maTaiKhoan);
   if (!allowCounterSale && !customer) throw new BadRequestError('Tài khoản không phải là khách hàng hợp lệ.');
 
-  // Find transaction
-  const transaction = await prisma.giaoDich.findFirst({
-    where: {
-      OR: [
-        { MaGiaoDich: maGiaoDich },
-        { MaGiaoDichNgoai: maGiaoDich },
-        { MaPhieuDat: maGiaoDich },
-      ],
-      KhaDung: true,
-    },
-    include: {
-      PhieuDatVe: {
-        include: {
-          KhachHang: true,
-          ChiTietDatVes: true,
-        },
-      },
-    },
-  });
-
+  const transaction = await paymentRepository.findTransactionForStatusLookup(maGiaoDich, 'PAYOS');
   if (!transaction) {
     throw new NotFoundError('Không tìm thấy giao dịch.');
   }
@@ -300,86 +401,44 @@ export const checkPaymentStatus = async (maGiaoDich: string, maTaiKhoan: string,
       const payosLink = await payOS.paymentRequests.get(orderCode);
 
       if (payosLink.status === 'PAID') {
-        await prisma.$transaction(async (tx) => {
-          const currentTx = await tx.giaoDich.findUnique({
-            where: { MaGiaoDich: transaction.MaGiaoDich },
+        const paidAmount = Number(
+          (payosLink as { amountPaid?: number; amount?: number }).amountPaid ?? payosLink.amount,
+        );
+        if (!paymentRepository.isAmountMatchingVnd(paidAmount, transaction.SoTien)) {
+          console.warn(
+            `[PayOS Poll] Lệch số tiền cho orderCode=${orderCode}: nhận=${paidAmount}, mong đợi=${transaction.SoTien}`,
+          );
+        } else {
+          await processPaymentConfirmation({
+            maGiaoDich: transaction.MaGiaoDich,
+            isSuccess: true,
+            maTaiKhoan: allowCounterSale ? null : maTaiKhoan,
           });
-          if (!currentTx || currentTx.TrangThai !== 'CHO_XU_LY') return;
-
-          await tx.giaoDich.update({
-            where: { MaGiaoDich: transaction.MaGiaoDich },
-            data: {
-              TrangThai: 'THANH_CONG',
-              NgayGiaoDich: new Date(),
-            },
-          });
-
-          await tx.phieuDatVe.update({
-            where: { MaPhieuDat: transaction.MaPhieuDat },
-            data: { TrangThai: 'DA_THANH_TOAN' },
-          });
-
-          const seatIds = transaction.PhieuDatVe.ChiTietDatVes.map((ct) => ct.MaGheSuatChieu);
-          await tx.gheSuatChieu.updateMany({
-            where: { MaGheSuatChieu: { in: seatIds } },
-            data: {
-              TrangThai: 'DA_DAT',
-              ThoiGianGiuGhe: null,
-              MaTaiKhoanGiu: null,
-            },
-          });
-        });
-
-        transaction.TrangThai = 'THANH_CONG';
-        transaction.PhieuDatVe.TrangThai = 'DA_THANH_TOAN';
+        }
       } else if (['CANCELLED', 'EXPIRED', 'FAILED'].includes(payosLink.status)) {
-        await prisma.$transaction(async (tx) => {
-          const currentTx = await tx.giaoDich.findUnique({
-            where: { MaGiaoDich: transaction.MaGiaoDich },
-          });
-          if (!currentTx || currentTx.TrangThai !== 'CHO_XU_LY') return;
-
-          await tx.giaoDich.update({
-            where: { MaGiaoDich: transaction.MaGiaoDich },
-            data: { TrangThai: 'THAT_BAI' },
-          });
-
-          await tx.phieuDatVe.update({
-            where: { MaPhieuDat: transaction.MaPhieuDat },
-            data: { TrangThai: 'DA_HUY' },
-          });
-
-          const seatIds = transaction.PhieuDatVe.ChiTietDatVes.map((ct) => ct.MaGheSuatChieu);
-          await tx.gheSuatChieu.updateMany({
-            where: {
-              MaGheSuatChieu: { in: seatIds },
-              TrangThai: 'DANG_GIU',
-            },
-            data: {
-              TrangThai: 'TRONG',
-              ThoiGianGiuGhe: null,
-              MaTaiKhoanGiu: null,
-            },
-          });
+        await processPaymentConfirmation({
+          maGiaoDich: transaction.MaGiaoDich,
+          isSuccess: false,
+          maTaiKhoan: allowCounterSale ? null : maTaiKhoan,
         });
-
-        transaction.TrangThai = 'THAT_BAI';
-        transaction.PhieuDatVe.TrangThai = 'DA_HUY';
       }
     } catch (err) {
       console.error('[Sync Status checkPaymentStatus] Lỗi khi đồng bộ từ PayOS API:', err);
     }
   }
 
+  const latest = await paymentRepository.findTransactionStatusSnapshot(transaction.MaGiaoDich);
+  const current = latest ?? transaction;
+
   return {
-    maGiaoDich: transaction.MaGiaoDich,
-    maPhieuDat: transaction.MaPhieuDat,
-    trangThaiGiaoDich: transaction.TrangThai,
-    trangThaiPhieuDatVe: transaction.PhieuDatVe.TrangThai,
-    phuongThuc: transaction.PhuongThuc,
-    soTien: Number(transaction.SoTien),
-    ngayGiaoDich: transaction.NgayGiaoDich,
-    orderCode: transaction.MaGiaoDichNgoai ? Number(transaction.MaGiaoDichNgoai) : null,
+    maGiaoDich: current.MaGiaoDich,
+    maPhieuDat: current.MaPhieuDat,
+    trangThaiGiaoDich: current.TrangThai,
+    trangThaiPhieuDatVe: current.PhieuDatVe.TrangThai,
+    phuongThuc: current.PhuongThuc,
+    soTien: Number(current.SoTien),
+    ngayGiaoDich: current.NgayGiaoDich,
+    orderCode: current.MaGiaoDichNgoai ? Number(current.MaGiaoDichNgoai) : null,
   };
 };
 
@@ -479,61 +538,23 @@ export const handleVnpayIpn = async (queryParams: Record<string, unknown>) => {
     return { RspCode: '99', Message: 'Input required data missing' };
   }
 
-  const transaction = await prisma.giaoDich.findFirst({
-    where: {
-      OR: [
-        { MaGiaoDich: transactionReference },
-        { MaGiaoDichNgoai: transactionReference },
-      ],
-      PhuongThuc: 'VNPAY',
-      KhaDung: true,
-    },
-    include: {
-      PhieuDatVe: { include: { ChiTietDatVes: true } },
-    },
-  });
+  const transaction = await paymentRepository.findVnpayTransactionByReference(transactionReference);
   if (!transaction) return { RspCode: '01', Message: 'Order not found' };
 
-  const expectedAmount = Math.round(Number(transaction.SoTien) * 100);
-  if (Math.round(receivedAmount) !== expectedAmount) {
+  if (!paymentRepository.isVnpayAmountMatching(receivedAmount, transaction.SoTien)) {
     return { RspCode: '04', Message: 'Invalid amount' };
-  }
-  if (transaction.TrangThai !== 'CHO_XU_LY') {
-    return { RspCode: '02', Message: 'Order already confirmed' };
   }
 
   const isSuccess = queryParams.vnp_ResponseCode === '00'
     && queryParams.vnp_TransactionStatus === '00';
-  const seatIds = transaction.PhieuDatVe.ChiTietDatVes.map((item) => item.MaGheSuatChieu);
-
-  await prisma.$transaction(async (tx) => {
-    const currentTransaction = await tx.giaoDich.findUnique({
-      where: { MaGiaoDich: transaction.MaGiaoDich },
-    });
-    if (!currentTransaction || currentTransaction.TrangThai !== 'CHO_XU_LY') return;
-
-    await tx.giaoDich.update({
-      where: { MaGiaoDich: transaction.MaGiaoDich },
-      data: {
-        TrangThai: isSuccess ? 'THANH_CONG' : 'THAT_BAI',
-        NgayGiaoDich: isSuccess ? new Date() : transaction.NgayGiaoDich,
-      },
-    });
-    await tx.phieuDatVe.update({
-      where: { MaPhieuDat: transaction.MaPhieuDat },
-      data: { TrangThai: isSuccess ? 'DA_THANH_TOAN' : 'DA_HUY' },
-    });
-    await tx.gheSuatChieu.updateMany({
-      where: isSuccess
-        ? { MaGheSuatChieu: { in: seatIds } }
-        : { MaGheSuatChieu: { in: seatIds }, TrangThai: 'DANG_GIU' },
-      data: {
-        TrangThai: isSuccess ? 'DA_DAT' : 'TRONG',
-        ThoiGianGiuGhe: null,
-        MaTaiKhoanGiu: null,
-      },
-    });
+  const result = await processPaymentConfirmation({
+    maGiaoDich: transaction.MaGiaoDich,
+    isSuccess,
   });
+
+  if (result.alreadyProcessed) {
+    return { RspCode: '02', Message: 'Order already confirmed' };
+  }
 
   return { RspCode: '00', Message: 'Confirm Success' };
 };
@@ -544,18 +565,7 @@ export const checkVnpayStatus = async (maGiaoDich: string, maTaiKhoan: string) =
     throw new BadRequestError('Tài khoản không phải là khách hàng hợp lệ.');
   }
 
-  const transaction = await prisma.giaoDich.findFirst({
-    where: {
-      OR: [
-        { MaGiaoDich: maGiaoDich },
-        { MaGiaoDichNgoai: maGiaoDich },
-        { MaPhieuDat: maGiaoDich },
-      ],
-      PhuongThuc: 'VNPAY',
-      KhaDung: true,
-    },
-    include: { PhieuDatVe: { include: { KhachHang: true } } },
-  });
+  const transaction = await paymentRepository.findTransactionForStatusLookup(maGiaoDich, 'VNPAY');
   if (!transaction) throw new NotFoundError('Không tìm thấy giao dịch VNPay.');
   if (transaction.PhieuDatVe.KhachHang?.MaTaiKhoan !== maTaiKhoan) {
     throw new BadRequestError('Bạn không có quyền xem thông tin giao dịch này.');

@@ -54,10 +54,9 @@ const isUniqueConstraintError = (error: unknown): boolean =>
   error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
 
 /**
- * Locks payment rows and booking header following the global lock hierarchy:
- * giao_dich (ordered ASC) -> phieu_dat_ve.
+ * Locks all payment transaction rows for a booking in ascending ID order.
  */
-export const lockBookingPaymentScopeTx = async (
+export const lockBookingTransactionsTx = async (
   tx: Prisma.TransactionClient,
   maPhieuDat: string,
 ): Promise<void> => {
@@ -68,6 +67,17 @@ export const lockBookingPaymentScopeTx = async (
     ORDER BY MaGiaoDich ASC
     FOR UPDATE
   `;
+};
+
+/**
+ * Locks payment rows and booking header following the global lock hierarchy:
+ * giao_dich (ordered ASC) -> phieu_dat_ve.
+ */
+export const lockBookingPaymentScopeTx = async (
+  tx: Prisma.TransactionClient,
+  maPhieuDat: string,
+): Promise<void> => {
+  await lockBookingTransactionsTx(tx, maPhieuDat);
   await tx.$queryRaw`
     SELECT MaPhieuDat
     FROM phieu_dat_ve
@@ -334,4 +344,141 @@ export const markPaymentAttemptFailed = async (maGiaoDich: string): Promise<void
     where: { MaGiaoDich: maGiaoDich, TrangThai: 'CHO_XU_LY', PaymentUrl: null },
     data: { TrangThai: 'THAT_BAI' },
   });
+};
+
+export const isAmountMatchingVnd = (
+  receivedVnd: number,
+  expectedSoTien: Prisma.Decimal | number,
+): boolean =>
+  Number.isFinite(receivedVnd) && Math.round(receivedVnd) === Math.round(Number(expectedSoTien));
+
+export const isVnpayAmountMatching = (
+  receivedVnpAmount: number,
+  expectedSoTien: Prisma.Decimal | number,
+): boolean =>
+  Number.isFinite(receivedVnpAmount) &&
+  Math.round(receivedVnpAmount) === Math.round(Number(expectedSoTien) * 100);
+
+export const findPayosTransactionByOrderCode = async (orderCode: string) =>
+  prisma.giaoDich.findFirst({
+    where: {
+      PhuongThuc: 'PAYOS',
+      MaGiaoDichNgoai: orderCode,
+      KhaDung: true,
+    },
+    include: {
+      PhieuDatVe: {
+        include: {
+          KhachHang: true,
+        },
+      },
+    },
+  });
+
+export const findVnpayTransactionByReference = async (transactionReference: string) =>
+  prisma.giaoDich.findFirst({
+    where: {
+      PhuongThuc: 'VNPAY',
+      KhaDung: true,
+      OR: [
+        { MaGiaoDichNgoai: transactionReference },
+        { MaGiaoDich: transactionReference },
+      ],
+    },
+    include: {
+      PhieuDatVe: {
+        include: {
+          KhachHang: true,
+        },
+      },
+    },
+  });
+
+/**
+ * Resolves a transaction by exact transaction ID / gateway reference first,
+ * falling back to booking ID (preferring THANH_CONG, then CHO_XU_LY, then latest).
+ */
+export const findTransactionForStatusLookup = async (
+  identifier: string,
+  provider?: PaymentLinkProvider,
+) => {
+  const providerFilter = provider ? { PhuongThuc: provider } : {};
+
+  const exactMatch = await prisma.giaoDich.findFirst({
+    where: {
+      ...providerFilter,
+      KhaDung: true,
+      OR: [
+        { MaGiaoDich: identifier },
+        { MaGiaoDichNgoai: identifier },
+      ],
+    },
+    include: {
+      PhieuDatVe: {
+        include: {
+          KhachHang: true,
+        },
+      },
+    },
+  });
+  if (exactMatch) return exactMatch;
+
+  const byBooking = await prisma.giaoDich.findMany({
+    where: {
+      ...providerFilter,
+      MaPhieuDat: identifier,
+      KhaDung: true,
+    },
+    include: {
+      PhieuDatVe: {
+        include: {
+          KhachHang: true,
+        },
+      },
+    },
+    orderBy: { NgayTao: 'desc' },
+  });
+  if (byBooking.length === 0) return null;
+
+  return (
+    byBooking.find((item) => item.TrangThai === 'THANH_CONG') ??
+    byBooking.find((item) => item.TrangThai === 'CHO_XU_LY') ??
+    byBooking[0]
+  );
+};
+
+export const findTransactionStatusSnapshot = async (maGiaoDich: string) =>
+  prisma.giaoDich.findUnique({
+    where: { MaGiaoDich: maGiaoDich },
+    include: {
+      PhieuDatVe: true,
+    },
+  });
+
+export const createAutoRefundIfMissingTx = async (
+  tx: Prisma.TransactionClient,
+  params: { maGiaoDich: string; soTienHoan: Prisma.Decimal | number; lyDo: string },
+): Promise<{ created: boolean; maHoanTien: string }> => {
+  const existing = await tx.lichSuHoanTien.findFirst({
+    where: {
+      MaGiaoDich: params.maGiaoDich,
+      TrangThai: { in: ['CHO_XU_LY', 'DA_HOAN'] },
+      KhaDung: true,
+    },
+  });
+  if (existing) {
+    return { created: false, maHoanTien: existing.MaHoanTien };
+  }
+
+  const created = await tx.lichSuHoanTien.create({
+    data: {
+      MaGiaoDich: params.maGiaoDich,
+      SoTienHoan: params.soTienHoan,
+      LyDo: params.lyDo,
+      TrangThai: 'CHO_XU_LY',
+      NgayHoanTien: null,
+      KhaDung: true,
+    },
+  });
+  return { created: true, maHoanTien: created.MaHoanTien };
 };
