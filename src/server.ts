@@ -10,6 +10,17 @@ import { ensureDemoBookingData } from './modules/booking';
 import type { Server } from 'http';
 
 const PORT = env.PORT;
+let activeServer: Server | undefined;
+let isShuttingDown = false;
+
+const closeHttpServer = (server?: Server): Promise<void> => {
+  if (!server || !server.listening) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+};
 
 const listenForRequests = (): Promise<Server> =>
   new Promise((resolve, reject) => {
@@ -27,21 +38,27 @@ const listenForRequests = (): Promise<Server> =>
 // Graceful Shutdown Handler
 // ========================
 const gracefulShutdown = async (signal: string): Promise<void> => {
+  if (isShuttingDown) {
+    return;
+  }
+  isShuttingDown = true;
   console.log(`\n🛑 Nhận tín hiệu ${signal}. Đang tắt máy chủ...`);
-  await stopReleaseExpiredSeatHoldsJob();
 
   try {
+    await closeHttpServer(activeServer);
+    activeServer = undefined;
+    await stopReleaseExpiredSeatHoldsJob();
     await prisma.$disconnect();
     console.log('✅ Đã ngắt kết nối Prisma');
+    process.exit(0);
   } catch (error) {
-    console.error('❌ Lỗi khi ngắt kết nối Prisma:', error);
+    console.error('❌ Lỗi khi tắt máy chủ:', error);
+    process.exit(1);
   }
-
-  process.exit(0);
 };
 
-process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => void gracefulShutdown('SIGINT'));
 
 // ========================
 // Start Server
@@ -57,6 +74,7 @@ const startServer = async (): Promise<void> => {
     // Bind the port before running startup jobs that can write to the database.
     // This prevents a second process from seeding data before discovering EADDRINUSE.
     server = await listenForRequests();
+    activeServer = server;
 
     if (env.SEED_DEMO_DATA_ON_START) {
       await ensureDemoBookingData();
@@ -81,7 +99,8 @@ const startServer = async (): Promise<void> => {
     console.log('🎬 ================================================');
   } catch (error) {
     console.error('❌ Không thể khởi động máy chủ:', error);
-    server?.close();
+    await closeHttpServer(server);
+    activeServer = undefined;
     await prisma.$disconnect();
     process.exit(1);
   }
