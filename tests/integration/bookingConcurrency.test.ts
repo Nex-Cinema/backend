@@ -159,7 +159,7 @@ describe('Booking concurrency, idempotency, domain contract & BAO_TRI integratio
           .send({ MaSuatChieu: showtimeId, DanhSachMaGheSuatChieu: [s1.id] }),
       ]);
 
-      expect(responses.map((r) => r.status).sort()).toEqual([200, 400]);
+      expect(responses.map((r) => r.status).sort((a, b) => a - b)).toEqual([200, 400]);
 
       const heldSeat = await prisma.gheSuatChieu.findUniqueOrThrow({ where: { MaGheSuatChieu: s1.id } });
       expect(heldSeat.TrangThai).toBe('DANG_GIU');
@@ -181,12 +181,12 @@ describe('Booking concurrency, idempotency, domain contract & BAO_TRI integratio
           .send({ MaSuatChieu: showtimeId, DanhSachMaGheSuatChieu: [s2.id, s1.id] }),
       ]);
 
-      expect(responses.map((r) => r.status).sort()).toEqual([200, 400]);
+      expect(responses.map((r) => r.status).sort((a, b) => a - b)).toEqual([200, 400]);
     });
   });
 
   describe('3-6. Checkout idempotency, 409 conflicts, Zod limits, Seat Gap & huyGiuGhe sync', () => {
-    it('creates only one CHO_THANH_TOAN booking on concurrent double-click with and without Idempotency-Key', async () => {
+    it('creates only one CHO_THANH_TOAN booking on concurrent double-click with the same Idempotency-Key', async () => {
       const { showtimeId, seats } = await seedShowtime(4);
       const [s1, s2] = seats;
 
@@ -212,6 +212,19 @@ describe('Booking concurrency, idempotency, domain contract & BAO_TRI integratio
       expect(withKeyResponses.map((r) => r.status)).toEqual([200, 200]);
       expect(withKeyResponses[0].body.data.MaPhieuDat).toBe(withKeyResponses[1].body.data.MaPhieuDat);
       expect(withKeyResponses[0].body.data.HetHanLuc).toBeTruthy();
+      expect(await prisma.phieuDatVe.count({ where: { MaKhachHang: customer1Id } })).toBe(1);
+      expect(await prisma.giaoDich.count()).toBe(1);
+    });
+
+    it('creates only one CHO_THANH_TOAN booking on concurrent double-click without Idempotency-Key', async () => {
+      const { showtimeId, seats } = await seedShowtime(4);
+      const [s1, s2] = seats;
+
+      await request(app)
+        .post('/api/v1/dat-ve/giu-ghe')
+        .set('Authorization', `Bearer ${customer1Token}`)
+        .send({ MaSuatChieu: showtimeId, DanhSachMaGheSuatChieu: [s1.id, s2.id] })
+        .expect(200);
 
       const withoutKeyResponses = await Promise.all([
         request(app)
@@ -221,11 +234,12 @@ describe('Booking concurrency, idempotency, domain contract & BAO_TRI integratio
         request(app)
           .post('/api/v1/dat-ve/thanh-toan')
           .set('Authorization', `Bearer ${customer1Token}`)
-          .send({ MaSuatChieu: showtimeId, DanhSachMaGheSuatChieu: [s1.id, s2.id], PhuongThucThanhToan: 'PAYOS' }),
+          .send({ MaSuatChieu: showtimeId, DanhSachMaGheSuatChieu: [s2.id, s1.id], PhuongThucThanhToan: 'PAYOS' }),
       ]);
 
       expect(withoutKeyResponses.map((r) => r.status)).toEqual([200, 200]);
-      expect(withoutKeyResponses[0].body.data.MaPhieuDat).toBe(withKeyResponses[0].body.data.MaPhieuDat);
+      expect(withoutKeyResponses[0].body.data.MaPhieuDat).toBe(withoutKeyResponses[1].body.data.MaPhieuDat);
+      expect(withoutKeyResponses[0].body.data.HetHanLuc).toBeTruthy();
       expect(await prisma.phieuDatVe.count({ where: { MaKhachHang: customer1Id } })).toBe(1);
       expect(await prisma.giaoDich.count()).toBe(1);
     });
@@ -516,12 +530,45 @@ describe('Booking concurrency, idempotency, domain contract & BAO_TRI integratio
           allowFromPaid: true,
         }),
       );
-      const [cancelled, releasedSeat] = await Promise.all([
+      const [cancelled, cancelledSeat] = await Promise.all([
         prisma.phieuDatVe.findUniqueOrThrow({ where: { MaPhieuDat: farBooking.MaPhieuDat } }),
         prisma.gheSuatChieu.findUniqueOrThrow({ where: { MaGheSuatChieu: farShowtime.seats[0].id } }),
       ]);
       expect(cancelled.TrangThai).toBe('DA_HUY');
-      expect(releasedSeat.TrangThai).toBe('TRONG');
+      expect(cancelledSeat.TrangThai).toBe('TRONG');
+
+      await prisma.gheSuatChieu.update({
+        where: { MaGheSuatChieu: farShowtime.seats[1].id },
+        data: { TrangThai: 'DA_DAT' },
+      });
+      const checkedInBooking = await prisma.phieuDatVe.create({
+        data: {
+          MaKhachHang: customer1Id,
+          TongTien: 80000,
+          TrangThai: TrangThaiPhieuDatVe.DA_THANH_TOAN,
+          DaCheckIn: true,
+          ChiTietDatVes: { create: [{ MaGheSuatChieu: farShowtime.seats[1].id, GiaVe: 80000 }] },
+        },
+      });
+
+      await expect(
+        prisma.$transaction((tx) =>
+          bookingDomainService.markBookingPendingRefund(tx, {
+            maPhieuDat: checkedInBooking.MaPhieuDat,
+            maKhachHang: customer1Id,
+            now: new Date(),
+          }),
+        ),
+      ).rejects.toThrow('check-in');
+
+      await expect(
+        prisma.$transaction((tx) =>
+          bookingDomainService.finalizeBookingRefundApproved(tx, {
+            maPhieuDat: checkedInBooking.MaPhieuDat,
+            allowFromPaid: true,
+          }),
+        ),
+      ).rejects.toThrow('check-in');
     });
   });
 

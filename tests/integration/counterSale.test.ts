@@ -2,6 +2,7 @@ import request from 'supertest';
 import app from '../../src/app';
 import prisma from '../../src/config/prisma';
 import { runReleaseExpiredSeatHolds } from '../../src/jobs/releaseExpiredSeatHolds.job';
+import { payOS } from '../../src/utils/payos.util';
 import { cleanupTestData, createTestAdmin, createTestCustomer, loginAndGetToken } from '../helpers';
 
 describe('Admin counter sale', () => {
@@ -20,6 +21,11 @@ describe('Admin counter sale', () => {
       where: { Id: 1 },
       update: { ThoiGianGiuGhePhut: 10 },
       create: { Id: 1, ThoiGianGiuGhePhut: 10 },
+    });
+    await prisma.cauHinhCongThanhToan.upsert({
+      where: { NhaCungCap: 'PAYOS' },
+      update: { KichHoat: true },
+      create: { NhaCungCap: 'PAYOS', KichHoat: true },
     });
     await createTestAdmin('counter_admin');
     const customer = await createTestCustomer('counter_customer');
@@ -67,6 +73,7 @@ describe('Admin counter sale', () => {
   });
 
   afterAll(async () => {
+    jest.restoreAllMocks();
     await cleanupTestData();
     await prisma.$disconnect();
   });
@@ -147,6 +154,23 @@ describe('Admin counter sale', () => {
   });
 
   it('creates CHO_THANH_TOAN booking with HetHanLuc for PAYOS counter sale and expires it via job', async () => {
+    const payosCreateSpy = jest
+      .spyOn(payOS.paymentRequests, 'create')
+      .mockImplementationOnce(async (payload) => ({
+        bin: '970422',
+        accountNumber: '0000000000',
+        accountName: 'NEX CINEMA',
+        amount: payload.amount,
+        description: payload.description,
+        orderCode: payload.orderCode,
+        currency: 'VND',
+        paymentLinkId: 'mock-counter-payos-link',
+        status: 'PENDING',
+        expiredAt: Math.floor(Date.now() / 1000) + 600,
+        checkoutUrl: 'https://pay.payos.vn/web/mock-counter-payos',
+        qrCode: '000201mockqr',
+      }));
+
     const res = await request(app)
       .post('/api/v1/admin/ban-ve-tai-quay')
       .set('Authorization', `Bearer ${adminToken}`)
@@ -156,10 +180,12 @@ describe('Admin counter sale', () => {
         PhuongThucThanhToan: 'PAYOS',
       });
 
+    expect(payosCreateSpy).toHaveBeenCalledTimes(1);
     expect(res.status).toBe(200);
     expect(res.body.data.TrangThai).toBe('CHO_THANH_TOAN');
     expect(res.body.data.QRPayload).toBeNull();
     expect(res.body.data.ThoiGianHetHan).toBeTruthy();
+    expect(res.body.data.payment?.checkoutUrl).toBe('https://pay.payos.vn/web/mock-counter-payos');
 
     const maPhieuDat = res.body.data.MaPhieuDat as string;
     const past = new Date(Date.now() - 5000);
