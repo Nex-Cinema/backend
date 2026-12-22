@@ -22,5 +22,9 @@ export const phieuDatQuerySchema = z.object({
   search: z.string().optional(),
 });
 
+export const maGiaoDichParamSchema = z.object({
+  maGiaoDich: z.string().uuid('Mã giao dịch phải là UUID hợp lệ'),
+});
+
 export type HoanTienInput = z.infer<typeof hoanTienSchema>;
 export type PhieuDatQueryInput = z.infer<typeof phieuDatQuerySchema>;

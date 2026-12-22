@@ -42,3 +42,14 @@ export const hoanTienGiaoDich = asyncHandler(async (req: Request, res: Response)
 
   return sendSuccess(res, 'Xử lý hoàn tiền giao dịch thành công', result);
 });
+
+export const doiSoatGiaoDich = asyncHandler(async (req: Request, res: Response) => {
+  const { maGiaoDich } = req.params as { maGiaoDich: string };
+  const forwardedIp = req.headers['x-forwarded-for'];
+  const clientIp = (Array.isArray(forwardedIp) ? forwardedIp[0] : forwardedIp)
+    || req.socket.remoteAddress
+    || '127.0.0.1';
+  const result = await gdService.doiSoatGiaoDich(maGiaoDich, clientIp);
+
+  return sendSuccess(res, 'Đối soát giao dịch thành công', result);
+});
