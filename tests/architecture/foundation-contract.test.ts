@@ -3,7 +3,6 @@ import {
   MAX_SEATS_PER_BOOKING,
   REFUND_CUTOFF_MINUTES,
 } from '../../src/shared/booking.constants';
-import { env } from '../../src/config/env';
 import type {
   ConfirmBookingResult,
   IBookingDomainService,
@@ -15,9 +14,34 @@ describe('PR 0 foundation contract', () => {
     expect(REFUND_CUTOFF_MINUTES).toBe(60);
   });
 
-  it('exposes VNPAY_API_URL with a valid default URL', () => {
-    expect(env.VNPAY_API_URL).toMatch(/^https?:\/\//);
-    expect(env.VNPAY_API_URL).toContain('transaction');
+  it('exposes VNPAY_API_URL with a valid default URL', async () => {
+    const previousEnv = {
+      DATABASE_URL: process.env.DATABASE_URL,
+      ACCESS_TOKEN_SECRET: process.env.ACCESS_TOKEN_SECRET,
+      REFRESH_TOKEN_SECRET: process.env.REFRESH_TOKEN_SECRET,
+      VNPAY_API_URL: process.env.VNPAY_API_URL,
+    };
+
+    jest.resetModules();
+    process.env.DATABASE_URL ??= 'mysql://root:pass@localhost:3306/nex_cinema_admin_test';
+    process.env.ACCESS_TOKEN_SECRET ??= 'test-access-secret';
+    process.env.REFRESH_TOKEN_SECRET ??= 'test-refresh-secret';
+    delete process.env.VNPAY_API_URL;
+
+    try {
+      const { env } = await import('../../src/config/env');
+      expect(env.VNPAY_API_URL).toMatch(/^https?:\/\//);
+      expect(env.VNPAY_API_URL).toContain('transaction');
+    } finally {
+      for (const [key, value] of Object.entries(previousEnv)) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+      jest.resetModules();
+    }
   });
 
   it('includes CHO_HOAN_TIEN in TrangThaiPhieuDatVe enum', () => {
