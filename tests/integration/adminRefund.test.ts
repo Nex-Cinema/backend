@@ -29,9 +29,13 @@ describe('Admin refund transitions', () => {
     await prisma.$disconnect();
   });
 
-  async function fixture() {
+  async function fixture(bookingStatus: 'CHO_HOAN_TIEN' | 'DA_THANH_TOAN' | 'HET_HAN' = 'CHO_HOAN_TIEN') {
     const movie = await createTestMovie();
     const ticket = await createTicketDetailForMovie(movie.MaPhim);
+    await prisma.phieuDatVe.update({
+      where: { MaPhieuDat: ticket.MaPhieuDat },
+      data: { TrangThai: bookingStatus },
+    });
     const transaction = await prisma.giaoDich.create({ data: {
       MaPhieuDat: ticket.MaPhieuDat, SoTien: 50000, TrangThai: 'THANH_CONG', PhuongThuc: 'TIEN_MAT',
     } });
@@ -94,7 +98,7 @@ describe('Admin refund transitions', () => {
     expect(response.status).toBe(500);
     expect((await prisma.lichSuHoanTien.findUniqueOrThrow({ where: { MaHoanTien: refund.MaHoanTien } })).TrangThai).toBe('CHO_XU_LY');
     expect((await prisma.giaoDich.findUniqueOrThrow({ where: { MaGiaoDich: transaction.MaGiaoDich } })).TrangThai).toBe('THANH_CONG');
-    expect((await prisma.phieuDatVe.findUniqueOrThrow({ where: { MaPhieuDat: ticket.MaPhieuDat } })).TrangThai).toBe('DA_THANH_TOAN');
+    expect((await prisma.phieuDatVe.findUniqueOrThrow({ where: { MaPhieuDat: ticket.MaPhieuDat } })).TrangThai).toBe('CHO_HOAN_TIEN');
     expect((await prisma.gheSuatChieu.findUniqueOrThrow({ where: { MaGheSuatChieu: ticket.MaGheSuatChieu } })).TrangThai).toBe('DA_DAT');
   });
 
@@ -139,5 +143,60 @@ describe('Admin refund transitions', () => {
     const responses = await Promise.all([approve(refund.MaHoanTien), directRefund(transaction.MaGiaoDich)]);
     expect(responses.map(r => r.status).sort()).toEqual([200, 400]);
     expect(await prisma.lichSuHoanTien.count({ where: { MaGiaoDich: transaction.MaGiaoDich, TrangThai: 'DA_HOAN' } })).toBe(1);
+  });
+
+  it('rejects a CHO_HOAN_TIEN refund saving LyDoTuChoi and restoring booking to DA_THANH_TOAN', async () => {
+    const { refund, ticket } = await fixture('CHO_HOAN_TIEN');
+    const res = await reject(refund.MaHoanTien);
+    expect(res.status).toBe(200);
+    expect(res.body.data.TrangThai).toBe('TU_CHOI');
+    expect(res.body.data.LyDoTuChoi).toBe('Invalid request');
+
+    const dbRefund = await prisma.lichSuHoanTien.findUniqueOrThrow({ where: { MaHoanTien: refund.MaHoanTien } });
+    const dbBooking = await prisma.phieuDatVe.findUniqueOrThrow({ where: { MaPhieuDat: ticket.MaPhieuDat } });
+    const dbSeat = await prisma.gheSuatChieu.findUniqueOrThrow({ where: { MaGheSuatChieu: ticket.MaGheSuatChieu } });
+    expect(dbRefund.LyDoTuChoi).toBe('Invalid request');
+    expect(dbBooking.TrangThai).toBe('DA_THANH_TOAN');
+    expect(dbSeat.TrangThai).toBe('DA_DAT');
+  });
+
+  it('approves a Late Payment (HET_HAN) refund without changing booking status or releasing another user hold', async () => {
+    const { refund, transaction, ticket } = await fixture('HET_HAN');
+    const customerAccount = await prisma.taiKhoan.findFirstOrThrow({ where: { VaiTro: 'CUSTOMER' } });
+    await prisma.gheSuatChieu.update({
+      where: { MaGheSuatChieu: ticket.MaGheSuatChieu },
+      data: { TrangThai: 'DANG_GIU', MaTaiKhoanGiu: customerAccount.MaTaiKhoan, ThoiGianGiuGhe: new Date(Date.now() + 600_000) },
+    });
+
+    const res = await approve(refund.MaHoanTien);
+    expect(res.status).toBe(200);
+    expect((await prisma.giaoDich.findUniqueOrThrow({ where: { MaGiaoDich: transaction.MaGiaoDich } })).TrangThai).toBe('DA_HOAN_TIEN');
+    expect((await prisma.phieuDatVe.findUniqueOrThrow({ where: { MaPhieuDat: ticket.MaPhieuDat } })).TrangThai).toBe('HET_HAN');
+    const seat = await prisma.gheSuatChieu.findUniqueOrThrow({ where: { MaGheSuatChieu: ticket.MaGheSuatChieu } });
+    expect(seat.TrangThai).toBe('DANG_GIU');
+    expect(seat.MaTaiKhoanGiu).toBe(customerAccount.MaTaiKhoan);
+  });
+
+  it('approves a Double Payment refund without cancelling the valid paid ticket even if checked in', async () => {
+    const { refund: duplicateRefund, transaction: tx2, ticket } = await fixture('DA_THANH_TOAN');
+    const tx1 = await prisma.giaoDich.create({
+      data: { MaPhieuDat: ticket.MaPhieuDat, SoTien: 50000, TrangThai: 'THANH_CONG', PhuongThuc: 'PAYOS' },
+    });
+    await prisma.phieuDatVe.update({ where: { MaPhieuDat: ticket.MaPhieuDat }, data: { DaCheckIn: true } });
+
+    const res = await approve(duplicateRefund.MaHoanTien);
+    expect(res.status).toBe(200);
+    expect((await prisma.giaoDich.findUniqueOrThrow({ where: { MaGiaoDich: tx2.MaGiaoDich } })).TrangThai).toBe('DA_HOAN_TIEN');
+    expect((await prisma.giaoDich.findUniqueOrThrow({ where: { MaGiaoDich: tx1.MaGiaoDich } })).TrangThai).toBe('THANH_CONG');
+    expect((await prisma.phieuDatVe.findUniqueOrThrow({ where: { MaPhieuDat: ticket.MaPhieuDat } })).TrangThai).toBe('DA_THANH_TOAN');
+    expect((await prisma.gheSuatChieu.findUniqueOrThrow({ where: { MaGheSuatChieu: ticket.MaGheSuatChieu } })).TrangThai).toBe('DA_DAT');
+  });
+
+  it('rejects a Late Payment (HET_HAN) refund keeping booking HET_HAN and saving LyDoTuChoi', async () => {
+    const { refund, ticket } = await fixture('HET_HAN');
+    const res = await reject(refund.MaHoanTien);
+    expect(res.status).toBe(200);
+    expect(res.body.data.LyDoTuChoi).toBe('Invalid request');
+    expect((await prisma.phieuDatVe.findUniqueOrThrow({ where: { MaPhieuDat: ticket.MaPhieuDat } })).TrangThai).toBe('HET_HAN');
   });
 });
