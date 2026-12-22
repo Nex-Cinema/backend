@@ -7,6 +7,7 @@ import { combineShowtimeDateTime } from '../../../utils/showtimeDateTime';
 import { identityQueries } from '../../identity';
 import { operationalSettings } from '../../operational-settings';
 import { seatHoldOperations } from '../../showtime';
+import { bookingDomainService, emitSeatStatusChanged } from '../bookingDomain.service';
 import {
   cancelBooking,
   cancelPendingBookingsForReleasedSeatsTx,
@@ -255,6 +256,7 @@ export const giuGhe = async (
   const updatedSeats = await prisma.$transaction((tx) =>
     holdSeatsWithGapCheckTx(tx, { maSuatChieu, sortedSeatIds, maTaiKhoan, expireAt, now }),
   );
+  emitSeatStatusChanged(maSuatChieu, sortedSeatIds);
 
   return {
     MaSuatChieu: maSuatChieu,
@@ -279,7 +281,7 @@ export const huyGiuGhe = async (
   const sortedSeatIds = sortUniqueIds(seatIds);
   const customer = await findCustomerByAccountId(maTaiKhoan);
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     await releaseExpiredHolds(now, maSuatChieu, tx);
 
     if (customer) {
@@ -301,6 +303,8 @@ export const huyGiuGhe = async (
       })),
     };
   });
+  emitSeatStatusChanged(maSuatChieu, sortedSeatIds);
+  return result;
 };
 
 // ==================================================
@@ -350,6 +354,7 @@ export const thanhToanGiaLap = async (
 
   if (ketQua === 'THAT_BAI') {
     await prisma.$transaction((tx) => releaseHeldSeats(tx, maSuatChieu, sortedSeatIds, maTaiKhoan));
+    emitSeatStatusChanged(maSuatChieu, sortedSeatIds);
     return {
       success: false,
       message: 'Thanh toán giả lập thất bại. Ghế giữ đã được giải phóng.',
@@ -367,6 +372,7 @@ export const thanhToanGiaLap = async (
     seatPrices.map((sp) => ({ maGheSuatChieu: sp.maGheSuatChieu, price: sp.priceDecimal })),
     maTaiKhoan,
   );
+  emitSeatStatusChanged(maSuatChieu, sortedSeatIds);
 
   return {
     success: true,
@@ -546,7 +552,8 @@ export const thanhToan = async (
   );
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    let createdNew = false;
+    const response = await prisma.$transaction(async (tx) => {
       await releaseExpiredHolds(now, maSuatChieu, tx);
 
       const reused = await tryReuseExistingPendingBookingTx(tx, {
@@ -559,6 +566,7 @@ export const thanhToan = async (
       });
       if (reused) return reused;
 
+      createdNew = true;
       return createNewPendingBookingTx(tx, {
         maKhachHang: customer.MaKhachHang,
         maSuatChieu,
@@ -570,6 +578,10 @@ export const thanhToan = async (
         idempotencyKey: normalizedKey,
       });
     });
+    if (createdNew) {
+      emitSeatStatusChanged(maSuatChieu, sortedSeatIds);
+    }
+    return response;
   } catch (error) {
     if (
       normalizedKey
@@ -596,6 +608,7 @@ export const thanhToan = async (
 
 const cancelPaidBookingWithRefundRequest = async (
   maPhieuDat: string,
+  maKhachHang: string,
   lyDoHoan: string | undefined,
   bankInfo?: { TenNganHang: string; SoTaiKhoan: string; TenChuTaiKhoan: string },
 ) => {
@@ -614,16 +627,14 @@ const cancelPaidBookingWithRefundRequest = async (
   }
 
   const lyDo = lyDoHoan || 'Khách hàng hủy vé';
+  const now = new Date();
   await prisma.$transaction(async (tx) => {
-    const claimed = await tx.phieuDatVe.updateMany({
-      where: { MaPhieuDat: maPhieuDat, TrangThai: 'DA_THANH_TOAN', DaCheckIn: false },
-      data: { TrangThai: 'DA_HUY' },
+    const { tongTien } = await bookingDomainService.markBookingPendingRefund(tx, {
+      maPhieuDat,
+      maKhachHang,
+      now,
     });
-    if (claimed.count !== 1) {
-      throw new BadRequestError('Vé đã check-in hoặc không còn có thể hủy.');
-    }
-
-    await createRefundRequest(tx, successfulTx.MaGiaoDich, Number(successfulTx.SoTien), lyDo, bankInfo);
+    await createRefundRequest(tx, successfulTx.MaGiaoDich, tongTien, lyDo, bankInfo);
   });
 
   return {
@@ -645,6 +656,9 @@ const loadCancellableCustomerBooking = async (maPhieuDat: string, maTaiKhoan: st
   if (booking.TrangThai === 'DA_HUY') {
     throw new BadRequestError('Phiếu đặt vé này đã được hủy trước đó.');
   }
+  if (booking.TrangThai === 'CHO_HOAN_TIEN') {
+    throw new BadRequestError('Phiếu đặt vé này đang chờ duyệt hoàn tiền.');
+  }
   if (booking.DaCheckIn) {
     throw new BadRequestError('Vé đã check-in nên không thể hủy.');
   }
@@ -657,7 +671,7 @@ const loadCancellableCustomerBooking = async (maPhieuDat: string, maTaiKhoan: st
     throw new BadRequestError('Suất chiếu của vé này đã bắt đầu hoặc đã diễn ra, không thể hủy.');
   }
 
-  return booking;
+  return { booking, maKhachHang: customer.MaKhachHang };
 };
 
 export const huyPhieuDatVe = async (
@@ -666,16 +680,20 @@ export const huyPhieuDatVe = async (
   maTaiKhoan: string,
   bankInfo?: { TenNganHang: string; SoTaiKhoan: string; TenChuTaiKhoan: string },
 ) => {
-  const booking = await loadCancellableCustomerBooking(maPhieuDat, maTaiKhoan);
+  const { booking, maKhachHang } = await loadCancellableCustomerBooking(maPhieuDat, maTaiKhoan);
   const seatIds = booking.ChiTietDatVes.map((ct) => ct.MaGheSuatChieu);
+  const maSuatChieu = booking.ChiTietDatVes[0]?.GheSuatChieu?.MaSuatChieu;
 
   if (booking.TrangThai === 'CHO_THANH_TOAN') {
     await cancelBooking(maPhieuDat, seatIds, maTaiKhoan);
+    if (maSuatChieu) {
+      emitSeatStatusChanged(maSuatChieu, seatIds);
+    }
     return { success: true, message: 'Hủy vé thành công' };
   }
 
   if (booking.TrangThai === 'DA_THANH_TOAN') {
-    return cancelPaidBookingWithRefundRequest(maPhieuDat, lyDoHoan, bankInfo);
+    return cancelPaidBookingWithRefundRequest(maPhieuDat, maKhachHang, lyDoHoan, bankInfo);
   }
 
   throw new BadRequestError('Trạng thái phiếu đặt vé không hợp lệ để thực hiện hủy.');

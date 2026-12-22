@@ -13,3 +13,4 @@ export type {
   ConfirmBookingResult,
   IBookingDomainService,
 } from './bookingDomain.types';
+export { bookingDomainService, emitSeatStatusChanged } from './bookingDomain.service';
