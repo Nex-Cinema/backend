@@ -12,6 +12,7 @@ import { formatSeatLabel } from '../../../utils/seatPricing';
 import { combineShowtimeDateTime } from '../../../utils/showtimeDateTime';
 import { operationalSettings } from '../../operational-settings';
 import { seatHoldOperations } from '../../showtime';
+import { emitSeatStatusChanged } from '../bookingDomain.service';
 
 export interface CounterSaleInput {
   MaSuatChieu: string;
@@ -194,7 +195,7 @@ export const createCounterSale = async (input: CounterSaleInput, adminAccountId:
     now,
   );
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     await seatHoldOperations.releaseExpiredHolds(now, input.MaSuatChieu, tx);
     const { seatPrices, totalAmountDecimal } = await lockAndPriceCounterSeats(
       tx,
@@ -212,4 +213,7 @@ export const createCounterSale = async (input: CounterSaleInput, adminAccountId:
       now,
     });
   });
+
+  emitSeatStatusChanged(input.MaSuatChieu, seatIds);
+  return result;
 };

@@ -427,8 +427,12 @@ export const createRefundRequest = async (
 /**
  * Find pending refund request by booking ID.
  */
-export const findPendingRefundRequest = async (maPhieuDat: string) => {
-  return prisma.lichSuHoanTien.findFirst({
+export const findPendingRefundRequest = async (
+  maPhieuDat: string,
+  tx?: Prisma.TransactionClient,
+) => {
+  const client = tx ?? prisma;
+  return client.lichSuHoanTien.findFirst({
     where: {
       GiaoDich: { MaPhieuDat: maPhieuDat },
       TrangThai: 'CHO_XU_LY',
@@ -440,8 +444,12 @@ export const findPendingRefundRequest = async (maPhieuDat: string) => {
 /**
  * Find successful transaction by booking ID.
  */
-export const findSuccessfulTransactionByBooking = async (maPhieuDat: string) => {
-  return prisma.giaoDich.findFirst({
+export const findSuccessfulTransactionByBooking = async (
+  maPhieuDat: string,
+  tx?: Prisma.TransactionClient,
+) => {
+  const client = tx ?? prisma;
+  return client.giaoDich.findFirst({
     where: {
       MaPhieuDat: maPhieuDat,
       TrangThai: 'THANH_CONG',
