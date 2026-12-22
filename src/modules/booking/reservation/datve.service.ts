@@ -1,29 +1,243 @@
+import { Prisma } from '@prisma/client';
 import prisma from '../../../config/prisma';
-import { seatHoldOperations } from '../../showtime';
-import { BadRequestError, NotFoundError } from '../../../utils/errors';
-import { combineShowtimeDateTime } from '../../../utils/showtimeDateTime';
-import { calculateSeatPrice, formatSeatLabel } from '../../../utils/seatPricing';
-import { operationalSettings } from '../../operational-settings';
 import { milliseconds } from '../../../shared/time';
+import { BadRequestError, ConflictError, NotFoundError } from '../../../utils/errors';
+import { formatSeatLabel } from '../../../utils/seatPricing';
+import { combineShowtimeDateTime } from '../../../utils/showtimeDateTime';
 import { identityQueries } from '../../identity';
-
-const { holdSeats, cancelHeldSeats, releaseExpiredHolds } = seatHoldOperations;
+import { operationalSettings } from '../../operational-settings';
+import { seatHoldOperations } from '../../showtime';
 import {
-  findHeldSeatsForPayment,
-  createPaidBookingTransaction,
-  releaseHeldSeats,
-  findBookingForCustomer,
   cancelBooking,
+  cancelPendingBookingsForReleasedSeatsTx,
+  createPaidBookingTransaction,
+  createPendingBookingRecordsTx,
   createRefundRequest,
+  findActivePendingBookingsForCustomerTx,
+  findAffectedRowSnapshotsTx,
+  findBookingByIdempotencyKeyTx,
+  findBookingForCustomer,
+  findHeldSeatsForPayment,
   findPendingRefundRequest,
   findSuccessfulTransactionByBooking,
-  createPendingBookingTransaction,
+  lockCustomerForCheckoutTx,
+  type PendingBookingWithDetails,
+  releaseHeldSeats,
 } from './datve.repository';
+import { type RowSeatSnapshot, validateNoSingleSeatGap } from './seatGap';
 
+const { holdSeats, cancelHeldSeats, releaseExpiredHolds } = seatHoldOperations;
 const { findCustomerByAccountId } = identityQueries;
+const MAX_IDEMPOTENCY_KEY_LENGTH = 100;
+
+const sortUniqueIds = (ids: string[]): string[] =>
+  Array.from(new Set(ids)).sort();
+
+const arraysEqual = (a: string[], b: string[]): boolean =>
+  a.length === b.length && a.every((value, index) => value === b[index]);
+
+const normalizeIdempotencyKey = (key?: string): string | undefined => {
+  const trimmed = key?.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
+    throw new BadRequestError(`Idempotency-Key không được vượt quá ${MAX_IDEMPOTENCY_KEY_LENGTH} ký tự.`);
+  }
+  return trimmed;
+};
+
+const isSeatHoldableByAccount = (
+  seat: RowSeatSnapshot,
+  maTaiKhoan: string,
+  now: Date,
+): boolean => {
+  if (!seat.khaDung) return false;
+  if (seat.trangThai === 'TRONG') return true;
+  if (seat.trangThai !== 'DANG_GIU') return false;
+  return (
+    seat.maTaiKhoanGiu === maTaiKhoan
+    || !seat.thoiGianGiuGhe
+    || seat.thoiGianGiuGhe < now
+  );
+};
+
+const computeSeatPricesFromGheSuatChieu = (
+  heldSeats: Array<{
+    MaGheSuatChieu: string;
+    GiaVe: Prisma.Decimal;
+    Ghe: { ViTriDay: string; ViTriCot: number; DoRongCot: number };
+  }>,
+) => {
+  let totalAmountDecimal = new Prisma.Decimal(0);
+  const seatPrices = heldSeats.map((seat) => {
+    const priceDecimal = new Prisma.Decimal(seat.GiaVe);
+    totalAmountDecimal = totalAmountDecimal.add(priceDecimal);
+    return {
+      maGheSuatChieu: seat.MaGheSuatChieu,
+      priceDecimal,
+      price: priceDecimal.toNumber(),
+      tenGhe: formatSeatLabel(seat.Ghe.ViTriDay, seat.Ghe.ViTriCot, seat.Ghe.DoRongCot),
+    };
+  });
+
+  return { seatPrices, totalAmountDecimal, totalAmount: totalAmountDecimal.toNumber() };
+};
+
+const buildPendingCheckoutPayload = (params: {
+  maPhieuDat: string;
+  maGiaoDich: string | null;
+  tongTien: number;
+  trangThai: string;
+  hetHanLuc: Date | null;
+  ngayTao: Date;
+  seats: Array<{ maGheSuatChieu: string; tenGhe: string; price: number }>;
+}) => ({
+  success: true,
+  message: 'Tạo phiếu đặt vé thành công, vui lòng thanh toán.',
+  data: {
+    MaPhieuDat: params.maPhieuDat,
+    MaGiaoDich: params.maGiaoDich,
+    TongTien: params.tongTien,
+    TrangThai: params.trangThai,
+    HetHanLuc: params.hetHanLuc,
+    NgayTao: params.ngayTao,
+    DanhSachGhe: params.seats.map((s) => ({
+      MaGheSuatChieu: s.maGheSuatChieu,
+      TenGhe: s.tenGhe,
+      GiaVe: s.price,
+    })),
+  },
+});
+
+const formatPendingBookingResponse = (booking: PendingBookingWithDetails) => {
+  const pendingTx = booking.GiaoDichs.find((g) => g.TrangThai === 'CHO_XU_LY') ?? booking.GiaoDichs[0];
+  return buildPendingCheckoutPayload({
+    maPhieuDat: booking.MaPhieuDat,
+    maGiaoDich: pendingTx?.MaGiaoDich ?? null,
+    tongTien: Number(booking.TongTien),
+    trangThai: booking.TrangThai,
+    hetHanLuc: booking.HetHanLuc,
+    ngayTao: booking.NgayTao,
+    seats: booking.ChiTietDatVes.map((detail) => ({
+      maGheSuatChieu: detail.MaGheSuatChieu,
+      tenGhe: formatSeatLabel(
+        detail.GheSuatChieu.Ghe.ViTriDay,
+        detail.GheSuatChieu.Ghe.ViTriCot,
+        detail.GheSuatChieu.Ghe.DoRongCot,
+      ),
+      price: Number(detail.GiaVe),
+    })),
+  });
+};
+
+const assertReusableIdempotentBooking = (
+  booking: PendingBookingWithDetails,
+  params: {
+    maKhachHang: string;
+    maSuatChieu: string;
+    sortedSeatIds: string[];
+    phuongThuc: 'VNPAY' | 'PAYOS';
+    now: Date;
+  },
+): void => {
+  const { maKhachHang, maSuatChieu, sortedSeatIds, phuongThuc, now } = params;
+  if (booking.MaKhachHang !== maKhachHang) {
+    throw new ConflictError('Idempotency-Key đã được sử dụng.');
+  }
+
+  const bookingSeatIds = sortUniqueIds(booking.ChiTietDatVes.map((d) => d.MaGheSuatChieu));
+  const sameShowtime = booking.ChiTietDatVes.every(
+    (d) => d.GheSuatChieu.MaSuatChieu === maSuatChieu,
+  );
+  const pendingTx = booking.GiaoDichs.find((g) => g.TrangThai === 'CHO_XU_LY') ?? booking.GiaoDichs[0];
+  const sameMethod = !pendingTx || pendingTx.PhuongThuc === phuongThuc;
+  const stillActive =
+    booking.TrangThai === 'CHO_THANH_TOAN'
+    && Boolean(booking.HetHanLuc && booking.HetHanLuc > now);
+
+  if (!sameShowtime || !arraysEqual(bookingSeatIds, sortedSeatIds) || !sameMethod || !stillActive) {
+    throw new ConflictError('Idempotency-Key đã được sử dụng cho yêu cầu khác hoặc đơn đã hết hiệu lực.');
+  }
+};
+
+const findMatchingOrConflictingPendingBooking = (
+  activeBookings: PendingBookingWithDetails[],
+  params: {
+    maSuatChieu: string;
+    sortedSeatIds: string[];
+    phuongThuc: 'VNPAY' | 'PAYOS';
+    now: Date;
+  },
+): PendingBookingWithDetails | null => {
+  const { maSuatChieu, sortedSeatIds, phuongThuc, now } = params;
+  const requestedSet = new Set(sortedSeatIds);
+
+  for (const booking of activeBookings) {
+    const bookingSeatIds = sortUniqueIds(booking.ChiTietDatVes.map((d) => d.MaGheSuatChieu));
+    if (!bookingSeatIds.some((id) => requestedSet.has(id))) continue;
+
+    const sameShowtime = booking.ChiTietDatVes.every(
+      (d) => d.GheSuatChieu.MaSuatChieu === maSuatChieu,
+    );
+    const exactMatch = sameShowtime && arraysEqual(bookingSeatIds, sortedSeatIds);
+    if (!exactMatch || !booking.HetHanLuc || booking.HetHanLuc <= now) {
+      throw new ConflictError('Một hoặc nhiều ghế đang nằm trong đơn chờ thanh toán khác của bạn.');
+    }
+
+    const pendingTx = booking.GiaoDichs.find((g) => g.TrangThai === 'CHO_XU_LY') ?? booking.GiaoDichs[0];
+    if (pendingTx && pendingTx.PhuongThuc !== phuongThuc) {
+      throw new ConflictError('Đơn chờ thanh toán hiện tại đang dùng phương thức thanh toán khác.');
+    }
+
+    return booking;
+  }
+
+  return null;
+};
+
+const validateShowtimeOpenForHold = async (maSuatChieu: string, now: Date): Promise<void> => {
+  const sc = await prisma.suatChieu.findFirst({
+    where: { MaSuatChieu: maSuatChieu, KhaDung: true },
+  });
+  if (!sc) {
+    throw new NotFoundError(`Không tìm thấy suất chiếu với mã: ${maSuatChieu}`);
+  }
+  if (combineShowtimeDateTime(sc.NgayChieu, sc.GioChieu) <= now) {
+    throw new BadRequestError('Suất chiếu đã bắt đầu, không thể giữ ghế.');
+  }
+};
+
+const holdSeatsWithGapCheckTx = async (
+  tx: Prisma.TransactionClient,
+  params: {
+    maSuatChieu: string;
+    sortedSeatIds: string[];
+    maTaiKhoan: string;
+    expireAt: Date;
+    now: Date;
+  },
+) => {
+  const { maSuatChieu, sortedSeatIds, maTaiKhoan, expireAt, now } = params;
+  const rowSeats = await findAffectedRowSnapshotsTx(tx, maSuatChieu, sortedSeatIds, 'neighborhood');
+  const rowSeatMap = new Map(rowSeats.map((s) => [s.maGheSuatChieu, s]));
+  const allHoldable = sortedSeatIds.every((id) => {
+    const seat = rowSeatMap.get(id);
+    return seat !== undefined && isSeatHoldableByAccount(seat, maTaiKhoan, now);
+  });
+  if (!allHoldable) {
+    throw new BadRequestError('Một hoặc nhiều ghế đã được đặt hoặc đang được giữ bởi người khác.');
+  }
+
+  validateNoSingleSeatGap(rowSeats, { selectedSeatIds: sortedSeatIds, maTaiKhoan, now });
+  await holdSeats(tx, maSuatChieu, maTaiKhoan, sortedSeatIds, expireAt, now);
+
+  return tx.gheSuatChieu.findMany({
+    where: { MaGheSuatChieu: { in: sortedSeatIds }, MaSuatChieu: maSuatChieu },
+    select: { MaGheSuatChieu: true, TrangThai: true, ThoiGianGiuGhe: true },
+  });
+};
 
 /**
- * Hold seats according to the current operational policy.
+ * Hold seats according to the current operational policy and Seat Gap Rule.
  */
 export const giuGhe = async (
   maSuatChieu: string,
@@ -32,64 +246,29 @@ export const giuGhe = async (
 ) => {
   const settings = await operationalSettings.get();
   const now = new Date();
-  
-  // 1. Fetch showtime to validate existence and start time
-  const sc = await prisma.suatChieu.findFirst({
-    where: { MaSuatChieu: maSuatChieu, KhaDung: true },
-  });
+  await validateShowtimeOpenForHold(maSuatChieu, now);
 
-  if (!sc) {
-    throw new NotFoundError(`Không tìm thấy suất chiếu với mã: ${maSuatChieu}`);
-  }
+  const sortedSeatIds = sortUniqueIds(seatIds);
+  const expireAt = new Date(now.getTime() + milliseconds.minutes(settings.ThoiGianGiuGhePhut));
 
-  // Combine NgayChieu and GioChieu to get combined showtime start DateTime
-  const showtimeStart = combineShowtimeDateTime(sc.NgayChieu, sc.GioChieu);
-
-  if (showtimeStart <= now) {
-    throw new BadRequestError('Suất chiếu đã bắt đầu, không thể giữ ghế.');
-  }
-
-  // Deduplicate seat IDs
-  const uniqueSeatIds = Array.from(new Set(seatIds));
-  const expireAt = new Date(
-    now.getTime() + milliseconds.minutes(settings.ThoiGianGiuGhePhut),
+  await releaseExpiredHolds(now, maSuatChieu);
+  const updatedSeats = await prisma.$transaction((tx) =>
+    holdSeatsWithGapCheckTx(tx, { maSuatChieu, sortedSeatIds, maTaiKhoan, expireAt, now }),
   );
 
-  // 2. Execute transaction
-  return prisma.$transaction(async (tx) => {
-    // Release expired holds for this showtime first (inside tx for consistency)
-    await releaseExpiredHolds(now, maSuatChieu, tx);
-
-    // Call repository to execute conditional updates
-    await holdSeats(tx, maSuatChieu, maTaiKhoan, uniqueSeatIds, expireAt, now);
-
-    // Fetch the updated seats
-    const updatedSeats = await tx.gheSuatChieu.findMany({
-      where: {
-        MaGheSuatChieu: { in: uniqueSeatIds },
-        MaSuatChieu: maSuatChieu,
-      },
-      select: {
-        MaGheSuatChieu: true,
-        TrangThai: true,
-        ThoiGianGiuGhe: true,
-      },
-    });
-
-    return {
-      MaSuatChieu: maSuatChieu,
-      ThoiGianHetHan: expireAt,
-      DanhSachGhe: updatedSeats.map((s) => ({
-        MaGheSuatChieu: s.MaGheSuatChieu,
-        TrangThai: s.TrangThai,
-        ThoiGianGiuGhe: s.ThoiGianGiuGhe,
-      })),
-    };
-  });
+  return {
+    MaSuatChieu: maSuatChieu,
+    ThoiGianHetHan: expireAt,
+    DanhSachGhe: updatedSeats.map((s) => ({
+      MaGheSuatChieu: s.MaGheSuatChieu,
+      TrangThai: s.TrangThai,
+      ThoiGianGiuGhe: s.ThoiGianGiuGhe,
+    })),
+  };
 };
 
 /**
- * Service to cancel held seats manually
+ * Cancel held seats manually and cancel any linked pending bookings synchronously.
  */
 export const huyGiuGhe = async (
   maSuatChieu: string,
@@ -97,28 +276,23 @@ export const huyGiuGhe = async (
   maTaiKhoan: string,
 ) => {
   const now = new Date();
+  const sortedSeatIds = sortUniqueIds(seatIds);
+  const customer = await findCustomerByAccountId(maTaiKhoan);
 
-  // Deduplicate seat IDs
-  const uniqueSeatIds = Array.from(new Set(seatIds));
+  // Release expired holds outside the main transaction so the global lock order
+  // (giao_dich -> phieu_dat_ve -> ghe_suat_chieu) is never inverted.
+  await releaseExpiredHolds(now, maSuatChieu);
 
-  // Execute transaction
   return prisma.$transaction(async (tx) => {
-    // Release expired holds for this showtime first (inside tx for consistency)
-    await releaseExpiredHolds(now, maSuatChieu, tx);
+    if (customer) {
+      await cancelPendingBookingsForReleasedSeatsTx(tx, customer.MaKhachHang, sortedSeatIds);
+    }
 
-    // Call repository to release user's held seats
-    await cancelHeldSeats(tx, maSuatChieu, maTaiKhoan, uniqueSeatIds);
+    await cancelHeldSeats(tx, maSuatChieu, maTaiKhoan, sortedSeatIds);
 
-    // Fetch the updated seats
     const updatedSeats = await tx.gheSuatChieu.findMany({
-      where: {
-        MaGheSuatChieu: { in: uniqueSeatIds },
-        MaSuatChieu: maSuatChieu,
-      },
-      select: {
-        MaGheSuatChieu: true,
-        TrangThai: true,
-      },
+      where: { MaGheSuatChieu: { in: sortedSeatIds }, MaSuatChieu: maSuatChieu },
+      select: { MaGheSuatChieu: true, TrangThai: true },
     });
 
     return {
@@ -135,6 +309,30 @@ export const huyGiuGhe = async (
 // 1. POST /api/v1/dat-ve/thanh-toan-gia-lap
 // ==================================================
 
+const loadValidatedHeldSeatsForSimulation = async (
+  maSuatChieu: string,
+  sortedSeatIds: string[],
+  maTaiKhoan: string,
+  now: Date,
+) => {
+  const customer = await findCustomerByAccountId(maTaiKhoan);
+  if (!customer) {
+    throw new BadRequestError('Tài khoản không phải là khách hàng hợp lệ.');
+  }
+
+  const heldSeats = await findHeldSeatsForPayment(maSuatChieu, sortedSeatIds, maTaiKhoan, now);
+  if (heldSeats.length !== sortedSeatIds.length) {
+    throw new BadRequestError('Một hoặc nhiều ghế đã hết hạn giữ hoặc không thuộc quyền sở hữu của bạn.');
+  }
+
+  const sc = heldSeats[0].SuatChieu;
+  if (combineShowtimeDateTime(sc.NgayChieu, sc.GioChieu) <= now) {
+    throw new BadRequestError('Suất chiếu đã bắt đầu, không thể thực hiện thanh toán.');
+  }
+
+  return { customer, heldSeats };
+};
+
 export const thanhToanGiaLap = async (
   maSuatChieu: string,
   seatIds: string[],
@@ -143,68 +341,32 @@ export const thanhToanGiaLap = async (
   maTaiKhoan: string,
 ) => {
   const now = new Date();
+  const sortedSeatIds = sortUniqueIds(seatIds);
+  const { customer, heldSeats } = await loadValidatedHeldSeatsForSimulation(
+    maSuatChieu,
+    sortedSeatIds,
+    maTaiKhoan,
+    now,
+  );
+  const { seatPrices, totalAmountDecimal, totalAmount } = computeSeatPricesFromGheSuatChieu(heldSeats);
 
-  // 1. Find the customer associated with the account
-  const customer = await findCustomerByAccountId(maTaiKhoan);
-  if (!customer) {
-    throw new BadRequestError('Tài khoản không phải là khách hàng hợp lệ.');
-  }
-
-  // 2. Fetch the seats that are held by the user and not expired
-  const heldSeats = await findHeldSeatsForPayment(maSuatChieu, seatIds, maTaiKhoan, now);
-  if (heldSeats.length !== seatIds.length) {
-    throw new BadRequestError('Một hoặc nhiều ghế đã hết hạn giữ hoặc không thuộc quyền sở hữu của bạn.');
-  }
-
-  // 3. Verify showtime has not started yet
-  const firstSeat = heldSeats[0];
-  const sc = firstSeat.SuatChieu;
-  const showtimeStart = combineShowtimeDateTime(sc.NgayChieu, sc.GioChieu);
-
-  if (showtimeStart <= now) {
-    throw new BadRequestError('Suất chiếu đã bắt đầu, không thể thực hiện thanh toán.');
-  }
-
-  // 4. Calculate prices
-  let totalAmount = 0;
-  const seatPrices = heldSeats.map((s) => {
-    const basePrice = Number(s.SuatChieu.GiaVeGoc);
-    const roomSurcharge = Number(s.SuatChieu.PhongChieu.LoaiPhong.PhuThu);
-    const daySurcharge = Number(s.SuatChieu.LoaiNgay.PhuThu);
-    const seatSurcharge = Number(s.Ghe.LoaiGhe.PhuThu);
-    const price = calculateSeatPrice(basePrice, roomSurcharge, daySurcharge, seatSurcharge, s.Ghe.SucChua);
-    totalAmount += price;
-    return {
-      maGheSuatChieu: s.MaGheSuatChieu,
-      price,
-      tenGhe: formatSeatLabel(s.Ghe.ViTriDay, s.Ghe.ViTriCot, s.Ghe.DoRongCot),
-    };
-  });
-
-  // 5. Handle success or failure scenario
   if (ketQua === 'THAT_BAI') {
-    // Release seats in transaction
-    await prisma.$transaction(async (tx) => {
-      await releaseHeldSeats(tx, maSuatChieu, seatIds, maTaiKhoan);
-    });
+    await prisma.$transaction((tx) => releaseHeldSeats(tx, maSuatChieu, sortedSeatIds, maTaiKhoan));
     return {
       success: false,
       message: 'Thanh toán giả lập thất bại. Ghế giữ đã được giải phóng.',
     };
   }
 
-  // Generate partner reference code
   const maThamChieuDoiTac = `REF_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
-
-  // Create booking
   const result = await createPaidBookingTransaction(
     customer.MaKhachHang,
     maSuatChieu,
-    seatIds,
+    sortedSeatIds,
     phuongThuc,
     maThamChieuDoiTac,
-    totalAmount,
-    seatPrices,
+    totalAmountDecimal,
+    seatPrices.map((sp) => ({ maGheSuatChieu: sp.maGheSuatChieu, price: sp.priceDecimal })),
     maTaiKhoan,
   );
 
@@ -230,93 +392,300 @@ export const thanhToanGiaLap = async (
 // 2. POST /api/v1/dat-ve/thanh-toan
 // ==================================================
 
+const tryReuseExistingPendingBookingTx = async (
+  tx: Prisma.TransactionClient,
+  params: {
+    maKhachHang: string;
+    maSuatChieu: string;
+    sortedSeatIds: string[];
+    phuongThuc: 'VNPAY' | 'PAYOS';
+    now: Date;
+    idempotencyKey?: string;
+  },
+) => {
+  const { maKhachHang, maSuatChieu, sortedSeatIds, phuongThuc, now, idempotencyKey } = params;
+  if (idempotencyKey) {
+    const existingByKey = await findBookingByIdempotencyKeyTx(tx, idempotencyKey);
+    if (existingByKey) {
+      assertReusableIdempotentBooking(existingByKey, {
+        maKhachHang,
+        maSuatChieu,
+        sortedSeatIds,
+        phuongThuc,
+        now,
+      });
+      return formatPendingBookingResponse(existingByKey);
+    }
+  }
+
+  const activeBookings = await findActivePendingBookingsForCustomerTx(tx, maKhachHang, now);
+  const matched = findMatchingOrConflictingPendingBooking(activeBookings, {
+    maSuatChieu,
+    sortedSeatIds,
+    phuongThuc,
+    now,
+  });
+  return matched ? formatPendingBookingResponse(matched) : null;
+};
+
+const validateSeatsAndPriceForPendingTx = async (
+  tx: Prisma.TransactionClient,
+  maSuatChieu: string,
+  sortedSeatIds: string[],
+  maTaiKhoan: string,
+  now: Date,
+) => {
+  const rowSeats = await findAffectedRowSnapshotsTx(tx, maSuatChieu, sortedSeatIds, 'selectedOnly');
+  const heldSeats = await findHeldSeatsForPayment(maSuatChieu, sortedSeatIds, maTaiKhoan, now, tx);
+  if (heldSeats.length !== sortedSeatIds.length) {
+    throw new BadRequestError('Một hoặc nhiều ghế đã hết hạn giữ hoặc không thuộc quyền sở hữu của bạn.');
+  }
+
+  const sc = heldSeats[0].SuatChieu;
+  if (combineShowtimeDateTime(sc.NgayChieu, sc.GioChieu) <= now) {
+    throw new BadRequestError('Suất chiếu đã bắt đầu, không thể thực hiện thanh toán.');
+  }
+
+  validateNoSingleSeatGap(rowSeats, {
+    selectedSeatIds: sortedSeatIds,
+    maTaiKhoan,
+    now,
+    treatOtherOwnHoldsAsAvailable: true,
+  });
+
+  return computeSeatPricesFromGheSuatChieu(heldSeats);
+};
+
+const createNewPendingBookingTx = async (
+  tx: Prisma.TransactionClient,
+  params: {
+    maKhachHang: string;
+    maSuatChieu: string;
+    sortedSeatIds: string[];
+    phuongThuc: 'VNPAY' | 'PAYOS';
+    maTaiKhoan: string;
+    paymentExpiresAt: Date;
+    now: Date;
+    idempotencyKey?: string;
+  },
+) => {
+  const { seatPrices, totalAmountDecimal, totalAmount } = await validateSeatsAndPriceForPendingTx(
+    tx,
+    params.maSuatChieu,
+    params.sortedSeatIds,
+    params.maTaiKhoan,
+    params.now,
+  );
+
+  const { phieuDatVe, giaoDich } = await createPendingBookingRecordsTx(tx, {
+    maKhachHang: params.maKhachHang,
+    maSuatChieu: params.maSuatChieu,
+    seatIds: params.sortedSeatIds,
+    phuongThuc: params.phuongThuc,
+    tongTien: totalAmountDecimal,
+    seatPrices: seatPrices.map((sp) => ({
+      maGheSuatChieu: sp.maGheSuatChieu,
+      price: sp.priceDecimal,
+    })),
+    maTaiKhoan: params.maTaiKhoan,
+    paymentExpiresAt: params.paymentExpiresAt,
+    now: params.now,
+    idempotencyKey: params.idempotencyKey,
+  });
+
+  return buildPendingCheckoutPayload({
+    maPhieuDat: phieuDatVe.MaPhieuDat,
+    maGiaoDich: giaoDich.MaGiaoDich,
+    tongTien: totalAmount,
+    trangThai: phieuDatVe.TrangThai,
+    hetHanLuc: phieuDatVe.HetHanLuc,
+    ngayTao: phieuDatVe.NgayTao,
+    seats: seatPrices,
+  });
+};
+
+const recoverConcurrentIdempotencyBooking = async (params: {
+  idempotencyKey: string;
+  maKhachHang: string;
+  maSuatChieu: string;
+  sortedSeatIds: string[];
+  phuongThuc: 'VNPAY' | 'PAYOS';
+  now: Date;
+}) => {
+  return prisma.$transaction(async (tx) => {
+    const winner = await findBookingByIdempotencyKeyTx(tx, params.idempotencyKey);
+    if (!winner) return null;
+    assertReusableIdempotentBooking(winner, {
+      maKhachHang: params.maKhachHang,
+      maSuatChieu: params.maSuatChieu,
+      sortedSeatIds: params.sortedSeatIds,
+      phuongThuc: params.phuongThuc,
+      now: params.now,
+    });
+    return formatPendingBookingResponse(winner);
+  });
+};
+
+const runCheckoutTransaction = async (params: {
+  maKhachHang: string;
+  maSuatChieu: string;
+  sortedSeatIds: string[];
+  phuongThuc: 'VNPAY' | 'PAYOS';
+  maTaiKhoan: string;
+  paymentExpiresAt: Date;
+  now: Date;
+  normalizedKey?: string;
+}) =>
+  prisma.$transaction(async (tx) => {
+    await lockCustomerForCheckoutTx(tx, params.maKhachHang);
+
+    const reused = await tryReuseExistingPendingBookingTx(tx, {
+      maKhachHang: params.maKhachHang,
+      maSuatChieu: params.maSuatChieu,
+      sortedSeatIds: params.sortedSeatIds,
+      phuongThuc: params.phuongThuc,
+      now: params.now,
+      idempotencyKey: params.normalizedKey,
+    });
+    if (reused) return reused;
+
+    return createNewPendingBookingTx(tx, {
+      maKhachHang: params.maKhachHang,
+      maSuatChieu: params.maSuatChieu,
+      sortedSeatIds: params.sortedSeatIds,
+      phuongThuc: params.phuongThuc,
+      maTaiKhoan: params.maTaiKhoan,
+      paymentExpiresAt: params.paymentExpiresAt,
+      now: params.now,
+      idempotencyKey: params.normalizedKey,
+    });
+  });
+
 export const thanhToan = async (
   maSuatChieu: string,
   seatIds: string[],
-  phuongThuc: 'VNPAY' | 'TIEN_MAT' | 'PAYOS',
+  phuongThuc: 'VNPAY' | 'PAYOS',
   maTaiKhoan: string,
+  idempotencyKey?: string,
 ) => {
-  if (phuongThuc === 'PAYOS' || phuongThuc === 'VNPAY') {
-    const now = new Date();
+  const now = new Date();
+  const sortedSeatIds = sortUniqueIds(seatIds);
+  const normalizedKey = normalizeIdempotencyKey(idempotencyKey);
 
-    // 1. Find the customer associated with the account
-    const customer = await findCustomerByAccountId(maTaiKhoan);
-    if (!customer) {
-      throw new BadRequestError('Tài khoản không phải là khách hàng hợp lệ.');
-    }
-
-    // 2. Fetch the seats that are held by the user and not expired
-    const heldSeats = await findHeldSeatsForPayment(maSuatChieu, seatIds, maTaiKhoan, now);
-    if (heldSeats.length !== seatIds.length) {
-      throw new BadRequestError('Một hoặc nhiều ghế đã hết hạn giữ hoặc không thuộc quyền sở hữu của bạn.');
-    }
-
-    // 3. Verify showtime has not started yet
-    const firstSeat = heldSeats[0];
-    const sc = firstSeat.SuatChieu;
-    const showtimeStart = combineShowtimeDateTime(sc.NgayChieu, sc.GioChieu);
-
-    if (showtimeStart <= now) {
-      throw new BadRequestError('Suất chiếu đã bắt đầu, không thể thực hiện thanh toán.');
-    }
-
-    // 4. Calculate prices
-    let totalAmount = 0;
-    const seatPrices = heldSeats.map((s) => {
-      const basePrice = Number(s.SuatChieu.GiaVeGoc);
-      const roomSurcharge = Number(s.SuatChieu.PhongChieu.LoaiPhong.PhuThu);
-      const daySurcharge = Number(s.SuatChieu.LoaiNgay.PhuThu);
-      const seatSurcharge = Number(s.Ghe.LoaiGhe.PhuThu);
-      const price = calculateSeatPrice(basePrice, roomSurcharge, daySurcharge, seatSurcharge, s.Ghe.SucChua);
-      totalAmount += price;
-      return {
-        maGheSuatChieu: s.MaGheSuatChieu,
-        price,
-        tenGhe: formatSeatLabel(s.Ghe.ViTriDay, s.Ghe.ViTriCot, s.Ghe.DoRongCot),
-      };
-    });
-
-    // 5. Create pending booking and refresh the hold using the current policy.
-    const settings = await operationalSettings.get();
-    const paymentExpiresAt = new Date(
-      now.getTime() + milliseconds.minutes(settings.ThoiGianGiuGhePhut),
-    );
-    const result = await createPendingBookingTransaction(
-      customer.MaKhachHang,
-      maSuatChieu,
-      seatIds,
-      phuongThuc,
-      totalAmount,
-      seatPrices,
-      maTaiKhoan,
-      paymentExpiresAt,
-    );
-
-    return {
-      success: true,
-      message: 'Tạo phiếu đặt vé thành công, vui lòng thanh toán.',
-      data: {
-        MaPhieuDat: result.phieuDatVe.MaPhieuDat,
-        TongTien: totalAmount,
-        TrangThai: result.phieuDatVe.TrangThai,
-        NgayTao: result.phieuDatVe.NgayTao,
-        DanhSachGhe: seatPrices.map((sp) => ({
-          MaGheSuatChieu: sp.maGheSuatChieu,
-          TenGhe: sp.tenGhe,
-          GiaVe: sp.price,
-        })),
-      },
-    };
+  const customer = await findCustomerByAccountId(maTaiKhoan);
+  if (!customer) {
+    throw new BadRequestError('Tài khoản không phải là khách hàng hợp lệ.');
   }
 
-  // Fallback to simulated checkout for other payment methods (like TIEN_MAT)
-  return thanhToanGiaLap(maSuatChieu, seatIds, phuongThuc, 'THANH_CONG', maTaiKhoan);
-};
+  const settings = await operationalSettings.get();
+  const paymentExpiresAt = new Date(
+    now.getTime() + milliseconds.minutes(settings.ThoiGianGiuGhePhut),
+  );
 
+  // Release expired holds before starting the checkout transaction so we never
+  // acquire ghe_suat_chieu locks before khach_hang -> giao_dich -> phieu_dat_ve.
+  await releaseExpiredHolds(now, maSuatChieu);
+
+  try {
+    return await runCheckoutTransaction({
+      maKhachHang: customer.MaKhachHang,
+      maSuatChieu,
+      sortedSeatIds,
+      phuongThuc,
+      maTaiKhoan,
+      paymentExpiresAt,
+      now,
+      normalizedKey,
+    });
+  } catch (error) {
+    if (
+      normalizedKey
+      && error instanceof Prisma.PrismaClientKnownRequestError
+      && error.code === 'P2002'
+    ) {
+      const recovered = await recoverConcurrentIdempotencyBooking({
+        idempotencyKey: normalizedKey,
+        maKhachHang: customer.MaKhachHang,
+        maSuatChieu,
+        sortedSeatIds,
+        phuongThuc,
+        now,
+      });
+      if (recovered) return recovered;
+    }
+    throw error;
+  }
+};
 
 // ==================================================
 // 3. POST /api/v1/dat-ve/:maPhieuDat/huy
 // ==================================================
+
+const cancelPaidBookingWithRefundRequest = async (
+  maPhieuDat: string,
+  lyDoHoan: string | undefined,
+  bankInfo?: { TenNganHang: string; SoTaiKhoan: string; TenChuTaiKhoan: string },
+) => {
+  if (!bankInfo || !bankInfo.TenNganHang || !bankInfo.SoTaiKhoan || !bankInfo.TenChuTaiKhoan) {
+    throw new BadRequestError('Thông tin tài khoản ngân hàng để hoàn tiền không được để trống.');
+  }
+
+  const pendingRefund = await findPendingRefundRequest(maPhieuDat);
+  if (pendingRefund) {
+    throw new BadRequestError('Yêu cầu hoàn tiền cho phiếu đặt vé này đang được xử lý.');
+  }
+
+  const successfulTx = await findSuccessfulTransactionByBooking(maPhieuDat);
+  if (!successfulTx) {
+    throw new BadRequestError('Không tìm thấy giao dịch thanh toán thành công cho phiếu đặt vé này.');
+  }
+
+  const lyDo = lyDoHoan || 'Khách hàng hủy vé';
+  await prisma.$transaction(async (tx) => {
+    const claimed = await tx.phieuDatVe.updateMany({
+      where: { MaPhieuDat: maPhieuDat, TrangThai: 'DA_THANH_TOAN', DaCheckIn: false },
+      data: { TrangThai: 'DA_HUY' },
+    });
+    if (claimed.count !== 1) {
+      throw new BadRequestError('Vé đã check-in hoặc không còn có thể hủy.');
+    }
+
+    await createRefundRequest(tx, successfulTx.MaGiaoDich, Number(successfulTx.SoTien), lyDo, bankInfo);
+  });
+
+  return {
+    success: true,
+    message: 'Hủy vé thành công, yêu cầu hoàn tiền đang chờ duyệt',
+  };
+};
+
+const loadCancellableCustomerBooking = async (maPhieuDat: string, maTaiKhoan: string) => {
+  const customer = await findCustomerByAccountId(maTaiKhoan);
+  if (!customer) {
+    throw new BadRequestError('Tài khoản không phải là khách hàng hợp lệ.');
+  }
+
+  const booking = await findBookingForCustomer(maPhieuDat, customer.MaKhachHang);
+  if (!booking) {
+    throw new NotFoundError(`Không tìm thấy phiếu đặt vé với mã: ${maPhieuDat}`);
+  }
+  if (booking.TrangThai === 'DA_HUY') {
+    throw new BadRequestError('Phiếu đặt vé này đã được hủy trước đó.');
+  }
+  if (booking.DaCheckIn) {
+    throw new BadRequestError('Vé đã check-in nên không thể hủy.');
+  }
+
+  const showtime = booking.ChiTietDatVes[0]?.GheSuatChieu?.SuatChieu;
+  if (!showtime) {
+    throw new BadRequestError('Phiếu đặt vé không chứa thông tin suất chiếu hợp lệ.');
+  }
+  if (combineShowtimeDateTime(showtime.NgayChieu, showtime.GioChieu) <= new Date()) {
+    throw new BadRequestError('Suất chiếu của vé này đã bắt đầu hoặc đã diễn ra, không thể hủy.');
+  }
+
+  return booking;
+};
 
 export const huyPhieuDatVe = async (
   maPhieuDat: string,
@@ -324,94 +693,16 @@ export const huyPhieuDatVe = async (
   maTaiKhoan: string,
   bankInfo?: { TenNganHang: string; SoTaiKhoan: string; TenChuTaiKhoan: string },
 ) => {
-  // 1. Get customer from account
-  const customer = await findCustomerByAccountId(maTaiKhoan);
-  if (!customer) {
-    throw new BadRequestError('Tài khoản không phải là khách hàng hợp lệ.');
-  }
-
-  // 2. Fetch booking and verify customer ownership
-  const booking = await findBookingForCustomer(maPhieuDat, customer.MaKhachHang);
-  if (!booking) {
-    throw new NotFoundError(`Không tìm thấy phiếu đặt vé với mã: ${maPhieuDat}`);
-  }
-
-  if (booking.TrangThai === 'DA_HUY') {
-    throw new BadRequestError('Phiếu đặt vé này đã được hủy trước đó.');
-  }
-
-  if (booking.DaCheckIn) {
-    throw new BadRequestError('Vé đã check-in nên không thể hủy.');
-  }
-
-  // 3. Verify showtime has not started
-  const showtime = booking.ChiTietDatVes[0]?.GheSuatChieu?.SuatChieu;
-  if (!showtime) {
-    throw new BadRequestError('Phiếu đặt vé không chứa thông tin suất chiếu hợp lệ.');
-  }
-
-  const now = new Date();
-  const showtimeStart = combineShowtimeDateTime(showtime.NgayChieu, showtime.GioChieu);
-
-  if (showtimeStart <= now) {
-    throw new BadRequestError('Suất chiếu của vé này đã bắt đầu hoặc đã diễn ra, không thể hủy.');
-  }
-
+  const booking = await loadCancellableCustomerBooking(maPhieuDat, maTaiKhoan);
   const seatIds = booking.ChiTietDatVes.map((ct) => ct.MaGheSuatChieu);
 
-  // 4. Check if booking is unpaid (CHO_THANH_TOAN)
   if (booking.TrangThai === 'CHO_THANH_TOAN') {
-    await cancelBooking(maPhieuDat, seatIds);
-    return {
-      success: true,
-      message: 'Hủy vé thành công',
-    };
+    await cancelBooking(maPhieuDat, seatIds, maTaiKhoan);
+    return { success: true, message: 'Hủy vé thành công' };
   }
 
-  // 5. If booking is paid (DA_THANH_TOAN)
   if (booking.TrangThai === 'DA_THANH_TOAN') {
-    // Validate bank info
-    if (!bankInfo || !bankInfo.TenNganHang || !bankInfo.SoTaiKhoan || !bankInfo.TenChuTaiKhoan) {
-      throw new BadRequestError('Thông tin tài khoản ngân hàng để hoàn tiền không được để trống.');
-    }
-
-    // Prevent duplicate refund request
-    const pendingRefund = await findPendingRefundRequest(maPhieuDat);
-    if (pendingRefund) {
-      throw new BadRequestError('Yêu cầu hoàn tiền cho phiếu đặt vé này đang được xử lý.');
-    }
-
-    // Find successful transaction
-    const successfulTx = await findSuccessfulTransactionByBooking(maPhieuDat);
-    if (!successfulTx) {
-      throw new BadRequestError('Không tìm thấy giao dịch thanh toán thành công cho phiếu đặt vé này.');
-    }
-
-    const lyDo = lyDoHoan || 'Khách hàng hủy vé';
-
-    // Cancel paid booking and create refund request in transaction
-    await prisma.$transaction(async (tx) => {
-      // Claim the booking before creating the refund so check-in cannot win too.
-      const claimed = await tx.phieuDatVe.updateMany({
-        where: {
-          MaPhieuDat: maPhieuDat,
-          TrangThai: 'DA_THANH_TOAN',
-          DaCheckIn: false,
-        },
-        data: { TrangThai: 'DA_HUY' },
-      });
-      if (claimed.count !== 1) {
-        throw new BadRequestError('Vé đã check-in hoặc không còn có thể hủy.');
-      }
-
-      // Create refund request
-      await createRefundRequest(tx, successfulTx.MaGiaoDich, Number(successfulTx.SoTien), lyDo, bankInfo);
-    });
-
-    return {
-      success: true,
-      message: 'Hủy vé thành công, yêu cầu hoàn tiền đang chờ duyệt',
-    };
+    return cancelPaidBookingWithRefundRequest(maPhieuDat, lyDoHoan, bankInfo);
   }
 
   throw new BadRequestError('Trạng thái phiếu đặt vé không hợp lệ để thực hiện hủy.');
