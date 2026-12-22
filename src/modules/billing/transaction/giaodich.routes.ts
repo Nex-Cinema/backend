@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import * as controller from './giaodich.controller';
 import { validate } from '../../../middlewares/validate.middleware';
-import { phieuDatQuerySchema, hoanTienSchema } from './giaodich.validator';
+import { phieuDatQuerySchema, hoanTienSchema, maGiaoDichParamSchema } from './giaodich.validator';
 
 const router = Router();
 
@@ -39,6 +39,17 @@ router.post(
   '/:maGiaoDich/hoan-tien',
   validate(hoanTienSchema),
   controller.hoanTienGiaoDich,
+);
+
+/**
+ * @route   POST /api/v1/admin/giao-dich/:maGiaoDich/doi-soat
+ * @desc    Đối soát giao dịch trực tuyến PayOS/VNPay với cổng thanh toán
+ * @access  Private - ADMIN only
+ */
+router.post(
+  '/:maGiaoDich/doi-soat',
+  validate(maGiaoDichParamSchema, 'params'),
+  controller.doiSoatGiaoDich,
 );
 
 export default router;

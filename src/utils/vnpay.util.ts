@@ -85,3 +85,156 @@ export const verifyVNPaySignature = (
   return receivedBuffer.length === calculatedBuffer.length
     && crypto.timingSafeEqual(receivedBuffer, calculatedBuffer);
 };
+
+export interface VNPayQueryDrRequestPayload {
+  vnp_RequestId: string;
+  vnp_Version: string;
+  vnp_Command: 'querydr';
+  vnp_TmnCode: string;
+  vnp_TxnRef: string;
+  vnp_OrderInfo: string;
+  vnp_TransactionDate: string;
+  vnp_CreateDate: string;
+  vnp_IpAddr: string;
+}
+
+export interface VNPayQueryDrResponse {
+  vnp_ResponseId?: string;
+  vnp_Command?: string;
+  vnp_ResponseCode?: string;
+  vnp_Message?: string;
+  vnp_TmnCode?: string;
+  vnp_TxnRef?: string;
+  vnp_Amount?: string;
+  vnp_BankCode?: string;
+  vnp_PayDate?: string;
+  vnp_TransactionNo?: string;
+  vnp_TransactionType?: string;
+  vnp_TransactionStatus?: string;
+  vnp_OrderInfo?: string;
+  vnp_PromotionCode?: string;
+  vnp_PromotionAmount?: string;
+  vnp_SecureHash?: string;
+}
+
+export interface QueryVnpayTransactionParams {
+  txnRef: string;
+  transactionDate: Date;
+  orderInfo: string;
+  ipAddr?: string;
+  tmnCode: string;
+  hashSecret: string;
+  apiUrl: string;
+  requestId?: string;
+  now?: Date;
+}
+
+/**
+ * Builds the pipe-delimited request signature payload per VNPay v2.1.0 querydr spec.
+ */
+export const buildVNPayQueryDrRequestSignData = (
+  payload: VNPayQueryDrRequestPayload,
+): string => [
+  payload.vnp_RequestId,
+  payload.vnp_Version,
+  payload.vnp_Command,
+  payload.vnp_TmnCode,
+  payload.vnp_TxnRef,
+  payload.vnp_TransactionDate,
+  payload.vnp_CreateDate,
+  payload.vnp_IpAddr,
+  payload.vnp_OrderInfo,
+].join('|');
+
+export const generateVNPayQueryDrRequestHash = (
+  payload: VNPayQueryDrRequestPayload,
+  secret: string,
+): string => crypto
+  .createHmac('sha512', secret)
+  .update(Buffer.from(buildVNPayQueryDrRequestSignData(payload), 'utf-8'))
+  .digest('hex');
+
+/**
+ * Builds the pipe-delimited response signature payload per VNPay v2.1.0 querydr spec.
+ */
+export const buildVNPayQueryDrResponseSignData = (
+  response: VNPayQueryDrResponse,
+): string => [
+  response.vnp_ResponseId,
+  response.vnp_Command,
+  response.vnp_ResponseCode,
+  response.vnp_Message,
+  response.vnp_TmnCode,
+  response.vnp_TxnRef,
+  response.vnp_Amount,
+  response.vnp_BankCode,
+  response.vnp_PayDate,
+  response.vnp_TransactionNo,
+  response.vnp_TransactionType,
+  response.vnp_TransactionStatus,
+  response.vnp_OrderInfo,
+  response.vnp_PromotionCode,
+  response.vnp_PromotionAmount,
+].map((value) => value ?? '').join('|');
+
+export const verifyVNPayQueryDrSignature = (
+  response: VNPayQueryDrResponse,
+  secret: string,
+): boolean => {
+  const receivedHash = response.vnp_SecureHash;
+  if (typeof receivedHash !== 'string' || !/^[a-fA-F0-9]{128}$/.test(receivedHash)) {
+    return false;
+  }
+
+  const calculatedHash = crypto
+    .createHmac('sha512', secret)
+    .update(Buffer.from(buildVNPayQueryDrResponseSignData(response), 'utf-8'))
+    .digest('hex');
+
+  const receivedBuffer = Buffer.from(receivedHash, 'hex');
+  const calculatedBuffer = Buffer.from(calculatedHash, 'hex');
+  return receivedBuffer.length === calculatedBuffer.length
+    && crypto.timingSafeEqual(receivedBuffer, calculatedBuffer);
+};
+
+/**
+ * Queries VNPay Merchant WebAPI (`querydr`) and validates the response HMAC-SHA512 signature.
+ */
+export const queryVnpayTransaction = async (
+  params: QueryVnpayTransactionParams,
+): Promise<VNPayQueryDrResponse> => {
+  const payload: VNPayQueryDrRequestPayload = {
+    vnp_RequestId: params.requestId ?? crypto.randomUUID().replace(/-/g, ''),
+    vnp_Version: '2.1.0',
+    vnp_Command: 'querydr',
+    vnp_TmnCode: params.tmnCode,
+    vnp_TxnRef: params.txnRef,
+    vnp_OrderInfo: params.orderInfo,
+    vnp_TransactionDate: formatVNPayDateGmt7(params.transactionDate),
+    vnp_CreateDate: formatVNPayDateGmt7(params.now ?? new Date()),
+    vnp_IpAddr: normalizeIp(params.ipAddr),
+  };
+
+  const requestBody = {
+    ...payload,
+    vnp_SecureHash: generateVNPayQueryDrRequestHash(payload, params.hashSecret),
+  };
+
+  const response = await fetch(params.apiUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(requestBody),
+    signal: AbortSignal.timeout(10_000),
+  });
+
+  if (!response.ok) {
+    throw new Error(`VNPay querydr HTTP error: ${response.status}`);
+  }
+
+  const data = (await response.json()) as VNPayQueryDrResponse;
+  if (!verifyVNPayQueryDrSignature(data, params.hashSecret)) {
+    throw new Error('Invalid VNPay querydr response signature');
+  }
+
+  return data;
+};

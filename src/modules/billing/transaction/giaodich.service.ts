@@ -10,6 +10,7 @@ import prisma from '../../../config/prisma';
 import { PhieuDatQueryInput, HoanTienInput } from './giaodich.validator';
 import { NotFoundError, BadRequestError } from '../../../utils/errors';
 import { cancelRefundedBooking, claimRefundTransaction } from '../refund/refundSettlement';
+import { reconcileTransaction } from '../payment/payment.service';
 
 export const getDanhSachPhieuDatVe = async (
   query: PhieuDatQueryInput,
@@ -271,3 +272,6 @@ export const hoanTienGiaoDich = async (
 
   return updated;
 };
+
+export const doiSoatGiaoDich = async (maGiaoDich: string, clientIp = '127.0.0.1') =>
+  reconcileTransaction(maGiaoDich, clientIp);
