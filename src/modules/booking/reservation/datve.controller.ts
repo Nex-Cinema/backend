@@ -2,12 +2,15 @@ import { Request, Response } from 'express';
 import * as datVeService from './datve.service';
 import { sendSuccess } from '../../../utils/response';
 import { asyncHandler } from '../../../utils/asyncHandler';
+import { BadRequestError } from '../../../utils/errors';
 import {
   SeatHoldInput,
   PaymentSimulationInput,
   RealPaymentInput,
   CancelBookingBody,
 } from './datve.validator';
+
+const MAX_IDEMPOTENCY_KEY_LENGTH = 100;
 
 /**
  * POST /api/v1/dat-ve/giu-ghe
@@ -69,12 +72,19 @@ export const thanhToanGiaLap = asyncHandler(async (req: Request, res: Response) 
 export const thanhToan = asyncHandler(async (req: Request, res: Response) => {
   const { MaSuatChieu, DanhSachMaGheSuatChieu, PhuongThucThanhToan } = req.body as RealPaymentInput;
   const maTaiKhoan = req.user!.maTaiKhoan;
+  const rawIdempotencyKey = req.header('Idempotency-Key')?.trim();
+  const idempotencyKey = rawIdempotencyKey ? rawIdempotencyKey : undefined;
+
+  if (idempotencyKey && idempotencyKey.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
+    throw new BadRequestError(`Idempotency-Key không được vượt quá ${MAX_IDEMPOTENCY_KEY_LENGTH} ký tự.`);
+  }
 
   const result = await datVeService.thanhToan(
     MaSuatChieu,
     DanhSachMaGheSuatChieu,
     PhuongThucThanhToan,
     maTaiKhoan,
+    idempotencyKey,
   );
 
   return sendSuccess(res, result.message, result.data);

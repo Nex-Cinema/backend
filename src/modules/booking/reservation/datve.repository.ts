@@ -1,17 +1,52 @@
 import prisma from '../../../config/prisma';
-import { PhuongThucThanhToan } from '@prisma/client';
+import { PhuongThucThanhToan, Prisma } from '@prisma/client';
 import { BadRequestError } from '../../../utils/errors';
+import { seatHoldOperations } from '../../showtime';
+import type { RowSeatSnapshot } from './seatGap';
+
+const { lockSeatsForUpdate } = seatHoldOperations;
+
+const sortUniqueIds = (ids: string[]): string[] =>
+  Array.from(new Set(ids)).sort();
+
+export const lockBookingTransactionsAndHeaders = async (
+  tx: Prisma.TransactionClient,
+  bookingIds: string[],
+): Promise<void> => {
+  const sortedIds = sortUniqueIds(bookingIds);
+  if (sortedIds.length === 0) {
+    return;
+  }
+
+  await tx.$queryRaw<Array<{ MaGiaoDich: string }>>`
+    SELECT MaGiaoDich
+    FROM giao_dich
+    WHERE MaPhieuDat IN (${Prisma.join(sortedIds)})
+    ORDER BY MaGiaoDich ASC
+    FOR UPDATE
+  `;
+
+  await tx.$queryRaw<Array<{ MaPhieuDat: string }>>`
+    SELECT MaPhieuDat
+    FROM phieu_dat_ve
+    WHERE MaPhieuDat IN (${Prisma.join(sortedIds)})
+    ORDER BY MaPhieuDat ASC
+    FOR UPDATE
+  `;
+};
 
 /**
- * Retrieve GHE_SUATCHIEU details, including related seat/room types to compute the price
+ * Retrieve GHE_SUATCHIEU details needed for validation and pricing from GheSuatChieu.GiaVe.
  */
 export const findHeldSeatsForPayment = async (
   maSuatChieu: string,
   seatIds: string[],
   maTaiKhoan: string,
   now: Date,
+  tx?: Prisma.TransactionClient,
 ) => {
-  return prisma.gheSuatChieu.findMany({
+  const client = tx ?? prisma;
+  return client.gheSuatChieu.findMany({
     where: {
       MaSuatChieu: maSuatChieu,
       MaGheSuatChieu: { in: seatIds },
@@ -21,27 +56,105 @@ export const findHeldSeatsForPayment = async (
       KhaDung: true,
     },
     include: {
-      Ghe: {
-        include: {
-          LoaiGhe: true,
-        },
-      },
-      SuatChieu: {
-        include: {
-          PhongChieu: {
-            include: {
-              LoaiPhong: true,
-            },
-          },
-          LoaiNgay: true,
-        },
-      },
+      Ghe: true,
+      SuatChieu: true,
     },
+    orderBy: [{ Ghe: { ViTriDay: 'asc' } }, { Ghe: { ViTriCot: 'asc' } }],
   });
 };
 
+const findTargetRowNamesTx = async (
+  tx: Prisma.TransactionClient,
+  maSuatChieu: string,
+  sortedSeatIds: string[],
+): Promise<string[]> => {
+  const targetRows = await tx.gheSuatChieu.findMany({
+    where: {
+      MaSuatChieu: maSuatChieu,
+      MaGheSuatChieu: { in: sortedSeatIds },
+    },
+    select: {
+      Ghe: { select: { ViTriDay: true } },
+    },
+  });
+
+  return Array.from(new Set(targetRows.map((item) => item.Ghe.ViTriDay)));
+};
+
+export const findAffectedRowSnapshotsTx = async (
+  tx: Prisma.TransactionClient,
+  maSuatChieu: string,
+  seatIds: string[],
+): Promise<RowSeatSnapshot[]> => {
+  const sortedSeatIds = sortUniqueIds(seatIds);
+  if (sortedSeatIds.length === 0) {
+    return [];
+  }
+
+  const rowNames = await findTargetRowNamesTx(tx, maSuatChieu, sortedSeatIds);
+  if (rowNames.length === 0) {
+    return [];
+  }
+
+  const rowSeatRefs = await tx.gheSuatChieu.findMany({
+    where: { MaSuatChieu: maSuatChieu, Ghe: { ViTriDay: { in: rowNames } } },
+    select: { MaGheSuatChieu: true },
+  });
+  await lockSeatsForUpdate(
+    tx,
+    rowSeatRefs.map((item) => item.MaGheSuatChieu),
+    maSuatChieu,
+  );
+
+  const lockedSeats = await tx.gheSuatChieu.findMany({
+    where: { MaSuatChieu: maSuatChieu, Ghe: { ViTriDay: { in: rowNames } } },
+    include: { Ghe: { select: { ViTriDay: true, ViTriCot: true, DoRongCot: true } } },
+    orderBy: [{ Ghe: { ViTriDay: 'asc' } }, { Ghe: { ViTriCot: 'asc' } }],
+  });
+
+  return lockedSeats.map((seat) => ({
+    maGheSuatChieu: seat.MaGheSuatChieu,
+    viTriDay: seat.Ghe.ViTriDay,
+    viTriCot: seat.Ghe.ViTriCot,
+    doRongCot: seat.Ghe.DoRongCot,
+    khaDung: seat.KhaDung,
+    trangThai: seat.TrangThai,
+    maTaiKhoanGiu: seat.MaTaiKhoanGiu,
+    thoiGianGiuGhe: seat.ThoiGianGiuGhe,
+  }));
+};
+
+const claimHeldSeatsForPaidBookingTx = async (
+  tx: Prisma.TransactionClient,
+  maSuatChieu: string,
+  sortedSeatIds: string[],
+  maTaiKhoan: string,
+  now: Date,
+): Promise<void> => {
+  await lockSeatsForUpdate(tx, sortedSeatIds, maSuatChieu);
+
+  const updateResult = await tx.gheSuatChieu.updateMany({
+    where: {
+      MaSuatChieu: maSuatChieu,
+      MaGheSuatChieu: { in: sortedSeatIds },
+      TrangThai: 'DANG_GIU',
+      MaTaiKhoanGiu: maTaiKhoan,
+      ThoiGianGiuGhe: { gte: now },
+    },
+    data: {
+      TrangThai: 'DA_DAT',
+      ThoiGianGiuGhe: null,
+      MaTaiKhoanGiu: null,
+    },
+  });
+
+  if (updateResult.count !== sortedSeatIds.length) {
+    throw new BadRequestError('Một số ghế đã hết hạn giữ hoặc không còn thuộc quyền sở hữu của bạn.');
+  }
+};
+
 /**
- * Transaction to update seats to DA_DAT, create PhieuDatVe, ChiTietDatVe, and GiaoDich
+ * Transaction to update seats to DA_DAT, create PhieuDatVe, ChiTietDatVe, and GiaoDich.
  */
 export const createPaidBookingTransaction = async (
   maKhachHang: string,
@@ -49,35 +162,16 @@ export const createPaidBookingTransaction = async (
   seatIds: string[],
   phuongThuc: PhuongThucThanhToan,
   maThamChieuDoiTac: string,
-  tongTien: number,
-  seatPrices: { maGheSuatChieu: string; price: number }[],
+  tongTien: Prisma.Decimal | number,
+  seatPrices: { maGheSuatChieu: string; price: Prisma.Decimal | number }[],
   maTaiKhoan: string,
 ) => {
   const now = new Date();
+  const sortedSeatIds = sortUniqueIds(seatIds);
 
   return prisma.$transaction(async (tx) => {
-    // 1. Update GheSuatChieu to DA_DAT – strictly re-verify ownership and expiry
-    //    to guard against race conditions between the pre-check SELECT and this UPDATE.
-    const updateResult = await tx.gheSuatChieu.updateMany({
-      where: {
-        MaSuatChieu: maSuatChieu,
-        MaGheSuatChieu: { in: seatIds },
-        TrangThai: 'DANG_GIU',
-        MaTaiKhoanGiu: maTaiKhoan,          // must still be owned by this user
-        ThoiGianGiuGhe: { gte: now },        // hold must not have expired
-      },
-      data: {
-        TrangThai: 'DA_DAT',
-        ThoiGianGiuGhe: null,
-        MaTaiKhoanGiu: null,
-      },
-    });
+    await claimHeldSeatsForPaidBookingTx(tx, maSuatChieu, sortedSeatIds, maTaiKhoan, now);
 
-    if (updateResult.count !== seatIds.length) {
-      throw new BadRequestError('Một số ghế đã hết hạn giữ hoặc không còn thuộc quyền sở hữu của bạn.');
-    }
-
-    // 2. Create PhieuDatVe
     const phieuDatVe = await tx.phieuDatVe.create({
       data: {
         MaKhachHang: maKhachHang,
@@ -87,19 +181,15 @@ export const createPaidBookingTransaction = async (
       },
     });
 
-    // 3. Create ChiTietDatVe for each seat
-    for (const sp of seatPrices) {
-      await tx.chiTietDatVe.create({
-        data: {
-          MaPhieuDat: phieuDatVe.MaPhieuDat,
-          MaGheSuatChieu: sp.maGheSuatChieu,
-          GiaVe: sp.price,
-          KhaDung: true,
-        },
-      });
-    }
+    await tx.chiTietDatVe.createMany({
+      data: seatPrices.map((sp) => ({
+        MaPhieuDat: phieuDatVe.MaPhieuDat,
+        MaGheSuatChieu: sp.maGheSuatChieu,
+        GiaVe: sp.price,
+        KhaDung: true,
+      })),
+    });
 
-    // 4. Create GiaoDich
     const giaoDich = await tx.giaoDich.create({
       data: {
         MaPhieuDat: phieuDatVe.MaPhieuDat,
@@ -107,31 +197,31 @@ export const createPaidBookingTransaction = async (
         SoTien: tongTien,
         TrangThai: 'THANH_CONG',
         MaGiaoDichNgoai: maThamChieuDoiTac,
-        NgayGiaoDich: new Date(),
+        NgayGiaoDich: now,
         KhaDung: true,
       },
     });
 
-    return {
-      phieuDatVe,
-      giaoDich,
-    };
+    return { phieuDatVe, giaoDich };
   });
 };
 
 /**
- * Release held seats inside a transaction context
+ * Release held seats inside a transaction context.
  */
 export const releaseHeldSeats = async (
-  tx: any,
+  tx: Prisma.TransactionClient,
   maSuatChieu: string,
   seatIds: string[],
   maTaiKhoan: string,
 ) => {
+  const sortedSeatIds = sortUniqueIds(seatIds);
+  await lockSeatsForUpdate(tx, sortedSeatIds, maSuatChieu);
+
   return tx.gheSuatChieu.updateMany({
     where: {
       MaSuatChieu: maSuatChieu,
-      MaGheSuatChieu: { in: seatIds },
+      MaGheSuatChieu: { in: sortedSeatIds },
       TrangThai: 'DANG_GIU',
       MaTaiKhoanGiu: maTaiKhoan,
     },
@@ -144,7 +234,50 @@ export const releaseHeldSeats = async (
 };
 
 /**
- * Find booking by ID for a specific customer
+ * Cancel pending bookings tied to seats being manually released by the customer.
+ */
+export const cancelPendingBookingsForReleasedSeatsTx = async (
+  tx: Prisma.TransactionClient,
+  maKhachHang: string,
+  seatIds: string[],
+): Promise<void> => {
+  const sortedSeatIds = sortUniqueIds(seatIds);
+  if (sortedSeatIds.length === 0) {
+    return;
+  }
+
+  const pendingBookings = await tx.phieuDatVe.findMany({
+    where: {
+      MaKhachHang: maKhachHang,
+      TrangThai: 'CHO_THANH_TOAN',
+      KhaDung: true,
+      ChiTietDatVes: {
+        some: { MaGheSuatChieu: { in: sortedSeatIds } },
+      },
+    },
+    select: { MaPhieuDat: true },
+  });
+
+  if (pendingBookings.length === 0) {
+    return;
+  }
+
+  const bookingIds = sortUniqueIds(pendingBookings.map((b) => b.MaPhieuDat));
+  await lockBookingTransactionsAndHeaders(tx, bookingIds);
+
+  await tx.phieuDatVe.updateMany({
+    where: { MaPhieuDat: { in: bookingIds }, TrangThai: 'CHO_THANH_TOAN' },
+    data: { TrangThai: 'DA_HUY' },
+  });
+
+  await tx.giaoDich.updateMany({
+    where: { MaPhieuDat: { in: bookingIds }, TrangThai: 'CHO_XU_LY' },
+    data: { TrangThai: 'THAT_BAI' },
+  });
+};
+
+/**
+ * Find booking by ID for a specific customer.
  */
 export const findBookingForCustomer = async (maPhieuDat: string, maKhachHang: string) => {
   return prisma.phieuDatVe.findFirst({
@@ -168,35 +301,50 @@ export const findBookingForCustomer = async (maPhieuDat: string, maKhachHang: st
 };
 
 /**
- * Cancel unpaid booking and release seats
+ * Cancel an unpaid (CHO_THANH_TOAN) booking, fail pending transactions, and release seats owned by the caller.
  */
-export const cancelBooking = async (maPhieuDat: string, seatIds: string[]) => {
-  return prisma.$transaction(async (tx) => {
-    // 1. Update booking status
-    await tx.phieuDatVe.update({
-      where: { MaPhieuDat: maPhieuDat },
+export const cancelBooking = async (
+  maPhieuDat: string,
+  seatIds: string[],
+  maTaiKhoan: string,
+): Promise<void> => {
+  const sortedSeatIds = sortUniqueIds(seatIds);
+
+  await prisma.$transaction(async (tx) => {
+    await lockBookingTransactionsAndHeaders(tx, [maPhieuDat]);
+    await lockSeatsForUpdate(tx, sortedSeatIds);
+
+    const updatedBooking = await tx.phieuDatVe.updateMany({
+      where: { MaPhieuDat: maPhieuDat, TrangThai: 'CHO_THANH_TOAN' },
       data: { TrangThai: 'DA_HUY' },
     });
+    if (updatedBooking.count !== 1) {
+      throw new BadRequestError('Trạng thái phiếu đặt vé không hợp lệ để thực hiện hủy.');
+    }
 
-    // 2. Release seats
-    await tx.gheSuatChieu.updateMany({
-      where: {
-        MaGheSuatChieu: { in: seatIds },
-      },
-      data: {
-        TrangThai: 'TRONG',
-        ThoiGianGiuGhe: null,
-        MaTaiKhoanGiu: null,
-      },
+    await tx.giaoDich.updateMany({
+      where: { MaPhieuDat: maPhieuDat, TrangThai: 'CHO_XU_LY' },
+      data: { TrangThai: 'THAT_BAI' },
     });
+
+    if (sortedSeatIds.length > 0) {
+      await tx.gheSuatChieu.updateMany({
+        where: {
+          MaGheSuatChieu: { in: sortedSeatIds },
+          TrangThai: 'DANG_GIU',
+          MaTaiKhoanGiu: maTaiKhoan,
+        },
+        data: { TrangThai: 'TRONG', ThoiGianGiuGhe: null, MaTaiKhoanGiu: null },
+      });
+    }
   });
 };
 
 /**
- * Create a refund request
+ * Create a refund request.
  */
 export const createRefundRequest = async (
-  tx: any,
+  tx: Prisma.TransactionClient,
   maGiaoDich: string,
   soTienHoan: number,
   lyDo: string,
@@ -218,14 +366,12 @@ export const createRefundRequest = async (
 };
 
 /**
- * Find pending refund request by booking ID
+ * Find pending refund request by booking ID.
  */
 export const findPendingRefundRequest = async (maPhieuDat: string) => {
   return prisma.lichSuHoanTien.findFirst({
     where: {
-      GiaoDich: {
-        MaPhieuDat: maPhieuDat,
-      },
+      GiaoDich: { MaPhieuDat: maPhieuDat },
       TrangThai: 'CHO_XU_LY',
       KhaDung: true,
     },
@@ -233,7 +379,7 @@ export const findPendingRefundRequest = async (maPhieuDat: string) => {
 };
 
 /**
- * Find successful transaction by booking ID
+ * Find successful transaction by booking ID.
  */
 export const findSuccessfulTransactionByBooking = async (maPhieuDat: string) => {
   return prisma.giaoDich.findFirst({
@@ -245,88 +391,162 @@ export const findSuccessfulTransactionByBooking = async (maPhieuDat: string) => 
   });
 };
 
-/**
- * Transaction to create a pending booking (CHO_THANH_TOAN) and pending transaction (CHO_XU_LY)
- * while keeping seats in DANG_GIU status so they are reserved.
- */
-export const createPendingBookingTransaction = async (
+const pendingBookingInclude = {
+  ChiTietDatVes: {
+    include: {
+      GheSuatChieu: {
+        include: { Ghe: true },
+      },
+    },
+    orderBy: [
+      { GheSuatChieu: { Ghe: { ViTriDay: 'asc' as const } } },
+      { GheSuatChieu: { Ghe: { ViTriCot: 'asc' as const } } },
+    ],
+  },
+  GiaoDichs: {
+    orderBy: { NgayTao: 'desc' as const },
+  },
+};
+
+export type PendingBookingWithDetails = Prisma.PhieuDatVeGetPayload<{
+  include: typeof pendingBookingInclude;
+}>;
+
+export const findBookingByIdempotencyKeyTx = async (
+  tx: Prisma.TransactionClient,
+  idempotencyKey: string,
+): Promise<PendingBookingWithDetails | null> => {
+  const found = await tx.phieuDatVe.findUnique({
+    where: { IdempotencyKey: idempotencyKey },
+    select: { MaPhieuDat: true },
+  });
+  if (!found) {
+    return null;
+  }
+
+  await lockBookingTransactionsAndHeaders(tx, [found.MaPhieuDat]);
+
+  return tx.phieuDatVe.findUnique({
+    where: { MaPhieuDat: found.MaPhieuDat },
+    include: pendingBookingInclude,
+  });
+};
+
+export const findActivePendingBookingsForCustomerTx = async (
+  tx: Prisma.TransactionClient,
   maKhachHang: string,
+  now: Date,
+): Promise<PendingBookingWithDetails[]> => {
+  const candidates = await tx.phieuDatVe.findMany({
+    where: {
+      MaKhachHang: maKhachHang,
+      TrangThai: 'CHO_THANH_TOAN',
+      KhaDung: true,
+      OR: [{ HetHanLuc: { gt: now } }, { HetHanLuc: null }],
+    },
+    select: { MaPhieuDat: true },
+  });
+
+  if (candidates.length === 0) {
+    return [];
+  }
+
+  const bookingIds = sortUniqueIds(candidates.map((c) => c.MaPhieuDat));
+  await lockBookingTransactionsAndHeaders(tx, bookingIds);
+
+  return tx.phieuDatVe.findMany({
+    where: {
+      MaPhieuDat: { in: bookingIds },
+      TrangThai: 'CHO_THANH_TOAN',
+      KhaDung: true,
+      OR: [{ HetHanLuc: { gt: now } }, { HetHanLuc: null }],
+    },
+    include: pendingBookingInclude,
+  });
+};
+
+const refreshHoldExpiryForPendingTx = async (
+  tx: Prisma.TransactionClient,
   maSuatChieu: string,
   seatIds: string[],
-  phuongThuc: PhuongThucThanhToan,
-  tongTien: number,
-  seatPrices: { maGheSuatChieu: string; price: number }[],
   maTaiKhoan: string,
+  now: Date,
   paymentExpiresAt: Date,
-) => {
-  const now = new Date();
-
-  return prisma.$transaction(async (tx) => {
-    // 1. Verify seats are still held by the user and not expired
-    const heldSeatsCount = await tx.gheSuatChieu.count({
-      where: {
-        MaSuatChieu: maSuatChieu,
-        MaGheSuatChieu: { in: seatIds },
-        TrangThai: 'DANG_GIU',
-        MaTaiKhoanGiu: maTaiKhoan,
-        ThoiGianGiuGhe: { gte: now },
-      },
-    });
-
-    if (heldSeatsCount !== seatIds.length) {
-      throw new BadRequestError('Một số ghế đã hết hạn giữ hoặc không còn thuộc quyền sở hữu của bạn.');
-    }
-
-    // Note: We do NOT set seats to DA_DAT yet. We keep them as DANG_GIU.
-    // Refresh the deadline using the same operational policy as the initial hold.
-    await tx.gheSuatChieu.updateMany({
-      where: {
-        MaSuatChieu: maSuatChieu,
-        MaGheSuatChieu: { in: seatIds },
-      },
-      data: {
-        ThoiGianGiuGhe: paymentExpiresAt,
-      },
-    });
-
-    // 2. Create PhieuDatVe in CHO_THANH_TOAN status
-    const phieuDatVe = await tx.phieuDatVe.create({
-      data: {
-        MaKhachHang: maKhachHang,
-        TongTien: tongTien,
-        TrangThai: 'CHO_THANH_TOAN',
-        KhaDung: true,
-      },
-    });
-
-    // 3. Create ChiTietDatVe for each seat
-    for (const sp of seatPrices) {
-      await tx.chiTietDatVe.create({
-        data: {
-          MaPhieuDat: phieuDatVe.MaPhieuDat,
-          MaGheSuatChieu: sp.maGheSuatChieu,
-          GiaVe: sp.price,
-          KhaDung: true,
-        },
-      });
-    }
-
-    // 4. Create GiaoDich in CHO_XU_LY (Pending) status
-    const giaoDich = await tx.giaoDich.create({
-      data: {
-        MaPhieuDat: phieuDatVe.MaPhieuDat,
-        PhuongThuc: phuongThuc,
-        SoTien: tongTien,
-        TrangThai: 'CHO_XU_LY',
-        MaGiaoDichNgoai: null,
-        NgayGiaoDich: new Date(),
-        KhaDung: true,
-      },
-    });
-
-    return {
-      phieuDatVe,
-      giaoDich,
-    };
+): Promise<void> => {
+  const updateResult = await tx.gheSuatChieu.updateMany({
+    where: {
+      MaSuatChieu: maSuatChieu,
+      MaGheSuatChieu: { in: seatIds },
+      TrangThai: 'DANG_GIU',
+      MaTaiKhoanGiu: maTaiKhoan,
+      ThoiGianGiuGhe: { gte: now },
+    },
+    data: { ThoiGianGiuGhe: paymentExpiresAt },
   });
+
+  if (updateResult.count !== seatIds.length) {
+    throw new BadRequestError('Một số ghế đã hết hạn giữ hoặc không còn thuộc quyền sở hữu của bạn.');
+  }
+};
+
+export interface CreatePendingBookingParams {
+  maKhachHang: string;
+  maSuatChieu: string;
+  seatIds: string[];
+  phuongThuc: PhuongThucThanhToan;
+  tongTien: Prisma.Decimal;
+  seatPrices: { maGheSuatChieu: string; price: Prisma.Decimal }[];
+  maTaiKhoan: string;
+  paymentExpiresAt: Date;
+  now: Date;
+  idempotencyKey?: string;
+}
+
+export const createPendingBookingRecordsTx = async (
+  tx: Prisma.TransactionClient,
+  params: CreatePendingBookingParams,
+) => {
+  await refreshHoldExpiryForPendingTx(
+    tx,
+    params.maSuatChieu,
+    params.seatIds,
+    params.maTaiKhoan,
+    params.now,
+    params.paymentExpiresAt,
+  );
+
+  const phieuDatVe = await tx.phieuDatVe.create({
+    data: {
+      MaKhachHang: params.maKhachHang,
+      TongTien: params.tongTien,
+      TrangThai: 'CHO_THANH_TOAN',
+      HetHanLuc: params.paymentExpiresAt,
+      IdempotencyKey: params.idempotencyKey ?? null,
+      KhaDung: true,
+    },
+  });
+
+  await tx.chiTietDatVe.createMany({
+    data: params.seatPrices.map((sp) => ({
+      MaPhieuDat: phieuDatVe.MaPhieuDat,
+      MaGheSuatChieu: sp.maGheSuatChieu,
+      GiaVe: sp.price,
+      KhaDung: true,
+    })),
+  });
+
+  const giaoDich = await tx.giaoDich.create({
+    data: {
+      MaPhieuDat: phieuDatVe.MaPhieuDat,
+      PhuongThuc: params.phuongThuc,
+      SoTien: params.tongTien,
+      TrangThai: 'CHO_XU_LY',
+      MaGiaoDichNgoai: null,
+      HetHanLuc: params.paymentExpiresAt,
+      NgayGiaoDich: params.now,
+      KhaDung: true,
+    },
+  });
+
+  return { phieuDatVe, giaoDich };
 };

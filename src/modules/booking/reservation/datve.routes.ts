@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { NextFunction, Request, Response, Router } from 'express';
 import * as datVeController from './datve.controller';
 import { validate } from '../../../middlewares/validate.middleware';
 import {
@@ -11,8 +11,18 @@ import {
 import { authMiddleware } from '../../../middlewares/auth.middleware';
 import { requireRoles } from '../../../middlewares/role.middleware';
 import { Role } from '@prisma/client';
+import { env } from '../../../config/env';
+import { ForbiddenError } from '../../../utils/errors';
 
 const router = Router();
+
+export const rejectInProduction = (_req: Request, _res: Response, next: NextFunction): void => {
+  if (env.isProduction()) {
+    next(new ForbiddenError('Thanh toán giả lập không khả dụng trên môi trường production.'));
+    return;
+  }
+  next();
+};
 
 /**
  * @route   POST /api/v1/dat-ve/giu-ghe
@@ -49,6 +59,7 @@ router.post(
   '/thanh-toan-gia-lap',
   authMiddleware,
   requireRoles(Role.CUSTOMER),
+  rejectInProduction,
   validate(paymentSimulationSchema),
   datVeController.thanhToanGiaLap,
 );

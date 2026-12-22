@@ -1,18 +1,29 @@
 import { z } from 'zod';
+import { MAX_SEATS_PER_BOOKING } from '../../../shared/booking.constants';
+
+const seatIdListSchema = z
+  .array(
+    z.string().uuid('Mã ghế suất chiếu phải là định dạng UUID hợp lệ'),
+    {
+      required_error: 'Danh sách mã ghế là bắt buộc',
+      invalid_type_error: 'Danh sách mã ghế phải là một mảng',
+    },
+  )
+  .min(1, 'Danh sách mã ghế phải có ít nhất 1 ghế')
+  .max(
+    MAX_SEATS_PER_BOOKING,
+    `Mỗi lần đặt chỉ được chọn tối đa ${MAX_SEATS_PER_BOOKING} ghế`,
+  )
+  .refine((items) => new Set(items).size === items.length, {
+    message: 'Danh sách mã ghế không được chứa giá trị trùng lặp',
+  });
 
 export const seatHoldSchema = z.object({
   MaSuatChieu: z.string({
     required_error: 'Mã suất chiếu là bắt buộc',
   }).uuid('Mã suất chiếu phải là định dạng UUID hợp lệ'),
-  
-  DanhSachMaGheSuatChieu: z
-    .array(
-      z.string().uuid('Mã ghế suất chiếu phải là định dạng UUID hợp lệ')
-    , {
-      required_error: 'Danh sách mã ghế là bắt buộc',
-      invalid_type_error: 'Danh sách mã ghế phải là một mảng',
-    })
-    .min(1, 'Danh sách mã ghế phải có ít nhất 1 ghế'),
+
+  DanhSachMaGheSuatChieu: seatIdListSchema,
 });
 
 export type SeatHoldInput = z.infer<typeof seatHoldSchema>;
@@ -32,18 +43,7 @@ export const paymentSimulationSchema = z.object({
     required_error: 'Mã suất chiếu là bắt buộc',
   }).uuid('Mã suất chiếu phải là định dạng UUID hợp lệ'),
 
-  DanhSachMaGheSuatChieu: z
-    .array(
-      z.string().uuid('Mã ghế suất chiếu phải là định dạng UUID hợp lệ'),
-      {
-        required_error: 'Danh sách mã ghế là bắt buộc',
-        invalid_type_error: 'Danh sách mã ghế phải là một mảng',
-      }
-    )
-    .min(1, 'Danh sách mã ghế phải có ít nhất 1 ghế')
-    .refine((items) => new Set(items).size === items.length, {
-      message: 'Danh sách mã ghế không được chứa giá trị trùng lặp',
-    }),
+  DanhSachMaGheSuatChieu: seatIdListSchema,
 
   PhuongThucThanhToan: z.literal('TIEN_MAT', {
     required_error: 'Phương thức thanh toán là bắt buộc',
@@ -63,22 +63,11 @@ export const realPaymentSchema = z.object({
     required_error: 'Mã suất chiếu là bắt buộc',
   }).uuid('Mã suất chiếu phải là định dạng UUID hợp lệ'),
 
-  DanhSachMaGheSuatChieu: z
-    .array(
-      z.string().uuid('Mã ghế suất chiếu phải là định dạng UUID hợp lệ'),
-      {
-        required_error: 'Danh sách mã ghế là bắt buộc',
-        invalid_type_error: 'Danh sách mã ghế phải là một mảng',
-      }
-    )
-    .min(1, 'Danh sách mã ghế phải có ít nhất 1 ghế')
-    .refine((items) => new Set(items).size === items.length, {
-      message: 'Danh sách mã ghế không được chứa giá trị trùng lặp',
-    }),
+  DanhSachMaGheSuatChieu: seatIdListSchema,
 
-  PhuongThucThanhToan: z.enum(['VNPAY', 'TIEN_MAT', 'PAYOS'], {
+  PhuongThucThanhToan: z.enum(['VNPAY', 'PAYOS'], {
     required_error: 'Phương thức thanh toán là bắt buộc',
-    invalid_type_error: 'Phương thức thanh toán phải là VNPAY, TIEN_MAT hoặc PAYOS',
+    invalid_type_error: 'Phương thức thanh toán phải là VNPAY hoặc PAYOS',
   }),
 });
 
