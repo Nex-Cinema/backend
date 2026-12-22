@@ -325,7 +325,7 @@ describe('PR B2 unit tests: validators, Seat Gap Rule, idempotency, and cancella
   });
 
   describe('giuGhe & huyGiuGhe', () => {
-    it('giuGhe enforces Seat Gap Rule before calling holdSeats', async () => {
+    it('giuGhe enforces Seat Gap Rule before calling holdSeats and locks only neighborhood seats', async () => {
       mockPrisma.suatChieu.findFirst.mockResolvedValue({
         MaSuatChieu: 'show-1',
         NgayChieu: futureShowtime,
@@ -334,11 +334,14 @@ describe('PR B2 unit tests: validators, Seat Gap Rule, idempotency, and cancella
       });
 
       mockTx.gheSuatChieu.findMany
-        .mockResolvedValueOnce([{ Ghe: { ViTriDay: 'B' } }])
         .mockResolvedValueOnce([
-          { MaGheSuatChieu: 'B1' },
-          { MaGheSuatChieu: 'B2' },
-          { MaGheSuatChieu: 'B3' },
+          { MaGheSuatChieu: 'B2', Ghe: { ViTriDay: 'B', ViTriCot: 2, DoRongCot: 1 } },
+        ])
+        .mockResolvedValueOnce([
+          { MaGheSuatChieu: 'B1', Ghe: { ViTriDay: 'B', ViTriCot: 1, DoRongCot: 1 } },
+          { MaGheSuatChieu: 'B2', Ghe: { ViTriDay: 'B', ViTriCot: 2, DoRongCot: 1 } },
+          { MaGheSuatChieu: 'B3', Ghe: { ViTriDay: 'B', ViTriCot: 3, DoRongCot: 1 } },
+          { MaGheSuatChieu: 'B10', Ghe: { ViTriDay: 'B', ViTriCot: 10, DoRongCot: 1 } },
         ])
         .mockResolvedValueOnce([
           {
@@ -368,10 +371,12 @@ describe('PR B2 unit tests: validators, Seat Gap Rule, idempotency, and cancella
         ]);
 
       await expect(giuGhe('show-1', ['B2'], 'acc-1')).rejects.toThrow(BadRequestError);
+      expect(mockReleaseExpiredHolds).toHaveBeenCalledWith(expect.any(Date), 'show-1');
+      expect(mockLockSeatsForUpdate).toHaveBeenCalledWith(mockTx, ['B1', 'B2', 'B3'], 'show-1');
       expect(mockHoldSeats).not.toHaveBeenCalled();
     });
 
-    it('huyGiuGhe cancels linked CHO_THANH_TOAN booking and fails CHO_XU_LY transaction before releasing seats', async () => {
+    it('huyGiuGhe releases expired holds before tx and cancels linked CHO_THANH_TOAN booking before releasing seats', async () => {
       mockTx.phieuDatVe.findMany.mockResolvedValue([{ MaPhieuDat: 'booking-1' }]);
       mockTx.phieuDatVe.updateMany.mockResolvedValue({ count: 1 });
       mockTx.giaoDich.updateMany.mockResolvedValue({ count: 1 });
@@ -382,6 +387,7 @@ describe('PR B2 unit tests: validators, Seat Gap Rule, idempotency, and cancella
 
       const result = await huyGiuGhe('show-1', ['seat-1'], 'acc-1');
 
+      expect(mockReleaseExpiredHolds).toHaveBeenCalledWith(expect.any(Date), 'show-1');
       expect(mockTx.phieuDatVe.updateMany).toHaveBeenCalledWith({
         where: { MaPhieuDat: { in: ['booking-1'] }, TrangThai: 'CHO_THANH_TOAN' },
         data: { TrangThai: 'DA_HUY' },
@@ -442,11 +448,13 @@ describe('PR B2 unit tests: validators, Seat Gap Rule, idempotency, and cancella
       ).rejects.toThrow(ConflictError);
     });
 
-    it('creates CHO_THANH_TOAN booking with HetHanLuc and prices from GheSuatChieu.GiaVe', async () => {
+    it('creates CHO_THANH_TOAN booking after locking khach_hang FOR UPDATE and locking only selected seats', async () => {
       mockTx.phieuDatVe.findMany.mockResolvedValueOnce([]);
       mockTx.gheSuatChieu.findMany
-        .mockResolvedValueOnce([{ Ghe: { ViTriDay: 'A' } }])
-        .mockResolvedValueOnce([{ MaGheSuatChieu: 'seat-1' }, { MaGheSuatChieu: 'seat-2' }])
+        .mockResolvedValueOnce([
+          { MaGheSuatChieu: 'seat-1', Ghe: { ViTriDay: 'A', ViTriCot: 1, DoRongCot: 1 } },
+          { MaGheSuatChieu: 'seat-2', Ghe: { ViTriDay: 'A', ViTriCot: 2, DoRongCot: 1 } },
+        ])
         .mockResolvedValueOnce([
           {
             MaGheSuatChieu: 'seat-1',
@@ -493,6 +501,11 @@ describe('PR B2 unit tests: validators, Seat Gap Rule, idempotency, and cancella
 
       const res = await thanhToan('show-1', ['seat-1', 'seat-2'], 'VNPAY', 'acc-1', 'idem-new');
 
+      expect(mockReleaseExpiredHolds).toHaveBeenCalledWith(expect.any(Date), 'show-1');
+      const firstRawSql = (mockTx.$queryRaw.mock.calls[0][0] as TemplateStringsArray).join('?');
+      expect(firstRawSql).toContain('FROM khach_hang');
+      expect(firstRawSql).toContain('FOR UPDATE');
+      expect(mockLockSeatsForUpdate).toHaveBeenCalledWith(mockTx, ['seat-1', 'seat-2'], 'show-1');
       expect(res.data.MaPhieuDat).toBe('booking-new');
       expect(res.data.TongTien).toBe(170000);
       expect(res.data.HetHanLuc).toBeInstanceOf(Date);
@@ -584,8 +597,9 @@ describe('PR B2 unit tests: validators, Seat Gap Rule, idempotency, and cancella
     it('normalizes whitespace-only idempotencyKey to null and recovers from concurrent P2002 insert', async () => {
       mockTx.phieuDatVe.findMany.mockResolvedValueOnce([]);
       mockTx.gheSuatChieu.findMany
-        .mockResolvedValueOnce([{ Ghe: { ViTriDay: 'A' } }])
-        .mockResolvedValueOnce([{ MaGheSuatChieu: 'seat-1' }])
+        .mockResolvedValueOnce([
+          { MaGheSuatChieu: 'seat-1', Ghe: { ViTriDay: 'A', ViTriCot: 1, DoRongCot: 1 } },
+        ])
         .mockResolvedValueOnce([
           {
             MaGheSuatChieu: 'seat-1',
