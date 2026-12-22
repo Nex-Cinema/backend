@@ -4,10 +4,12 @@ import {
   holdSeats,
   cancelHeldSeats,
   releaseExpiredHolds,
+  lockSeatsForUpdate,
 } from './core/ghesuatchieu.repository';
 
 export const seatHoldOperations = {
   holdSeats,
   cancelHeldSeats,
   releaseExpiredHolds,
+  lockSeatsForUpdate,
 };
