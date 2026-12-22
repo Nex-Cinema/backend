@@ -455,6 +455,17 @@ export const findTransactionStatusSnapshot = async (maGiaoDich: string) =>
     },
   });
 
+export const findTransactionByIdForReconcile = async (maGiaoDich: string) =>
+  prisma.giaoDich.findFirst({
+    where: {
+      MaGiaoDich: maGiaoDich,
+      KhaDung: true,
+    },
+    include: {
+      PhieuDatVe: true,
+    },
+  });
+
 export const createAutoRefundIfMissingTx = async (
   tx: Prisma.TransactionClient,
   params: { maGiaoDich: string; soTienHoan: Prisma.Decimal | number; lyDo: string },

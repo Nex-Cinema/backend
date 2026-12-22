@@ -43,21 +43,23 @@ export const payosWebhook = asyncHandler(async (req: Request, res: Response) => 
   });
 });
 
+const extractClientIp = (req: Request): string => {
+  const forwardedIp = req.headers['x-forwarded-for'];
+  return (Array.isArray(forwardedIp) ? forwardedIp[0] : forwardedIp)
+    || req.socket.remoteAddress
+    || '127.0.0.1';
+};
+
 /**
  * POST /api/v1/payment/vnpay/create
  * Auth: Customer only
  */
 export const createVnpayPayment = asyncHandler(async (req: Request, res: Response) => {
   const { MaPhieuDat } = req.body as { MaPhieuDat: string };
-
-  const forwardedIp = req.headers['x-forwarded-for'];
-  const clientIp = (Array.isArray(forwardedIp) ? forwardedIp[0] : forwardedIp)
-    || req.socket.remoteAddress
-    || '127.0.0.1';
   const result = await paymentService.createVnpayLink(
     MaPhieuDat,
     req.user!.maTaiKhoan,
-    clientIp,
+    extractClientIp(req),
   );
 
   return sendSuccess(res, 'Tạo URL thanh toán VNPay Sandbox thành công', result);
@@ -67,10 +69,8 @@ export const createVnpayPayment = asyncHandler(async (req: Request, res: Respons
  * GET /api/v1/payment/vnpay/return
  * Auth: None (browser redirect)
  *
- * Production keeps IPN as the source of truth. Local sandbox development may
- * explicitly enable signed-return confirmation because VNPay cannot call a
- * localhost IPN URL. The same signature, amount and idempotency checks used by
- * the IPN handler still apply.
+ * Strictly read-only UI redirect. Never mutates database state; authoritative
+ * confirmation happens via VNPay IPN, querydr status sync, or admin reconciliation.
  */
 export const vnpayReturn = asyncHandler(async (req: Request, res: Response) => {
   const queryParams = req.query as Record<string, unknown>;
@@ -81,12 +81,7 @@ export const vnpayReturn = asyncHandler(async (req: Request, res: Response) => {
     ? queryParams.vnp_ResponseCode
     : '';
   const signatureValid = verifyVNPaySignature(queryParams, env.VNPAY_HASH_SECRET);
-  let returnStatus = signatureValid && responseCode === '00' ? 'processing' : 'failed';
-
-  if (signatureValid && env.VNPAY_ALLOW_SIGNED_RETURN_CONFIRMATION) {
-    const confirmation = await paymentService.handleVnpayIpn(queryParams);
-    returnStatus = confirmation.RspCode === '00' ? 'success' : 'failed';
-  }
+  const returnStatus = signatureValid && responseCode === '00' ? 'success' : 'failed';
 
   const frontendReturnUrl = env.VNPAY_FRONTEND_RETURN_URL
     || `${env.FRONTEND_URL}/payment/vnpay-return`;
@@ -112,6 +107,10 @@ export const vnpayIpn = asyncHandler(async (req: Request, res: Response) => {
  */
 export const getVnpayStatus = asyncHandler(async (req: Request, res: Response) => {
   const { maGiaoDich } = req.params as { maGiaoDich: string };
-  const result = await paymentService.checkVnpayStatus(maGiaoDich, req.user!.maTaiKhoan);
+  const result = await paymentService.checkVnpayStatus(
+    maGiaoDich,
+    req.user!.maTaiKhoan,
+    extractClientIp(req),
+  );
   return sendSuccess(res, 'Lấy trạng thái thanh toán VNPay thành công', result);
 });

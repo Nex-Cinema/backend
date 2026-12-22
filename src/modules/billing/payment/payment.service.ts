@@ -10,6 +10,7 @@ import {
   formatVNPayDateGmt7,
   generateVNPaySecureHash,
   normalizeIp,
+  queryVnpayTransaction,
   sortVNPayParams,
   stringifyVNPayParams,
   verifyVNPaySignature,
@@ -559,7 +560,70 @@ export const handleVnpayIpn = async (queryParams: Record<string, unknown>) => {
   return { RspCode: '00', Message: 'Confirm Success' };
 };
 
-export const checkVnpayStatus = async (maGiaoDich: string, maTaiKhoan: string) => {
+const syncVnpayTransactionWithGateway = async (
+  transaction: {
+    MaGiaoDich: string;
+    MaGiaoDichNgoai: string | null;
+    SoTien: Prisma.Decimal;
+    NgayTao: Date;
+  },
+  clientIp: string,
+  maTaiKhoan: string | null,
+): Promise<{
+  gatewayStatus: string;
+  confirmation: ProcessPaymentConfirmationResult | null;
+}> => {
+  const queryRes = await queryVnpayTransaction({
+    txnRef: transaction.MaGiaoDichNgoai!,
+    transactionDate: transaction.NgayTao,
+    orderInfo: `Truy van giao dich ${transaction.MaGiaoDichNgoai}`,
+    ipAddr: clientIp,
+    tmnCode: env.VNPAY_TMN_CODE,
+    hashSecret: env.VNPAY_HASH_SECRET,
+    apiUrl: env.VNPAY_API_URL,
+  });
+
+  if (queryRes.vnp_ResponseCode !== '00') {
+    return {
+      gatewayStatus: `RESPONSE_${queryRes.vnp_ResponseCode ?? 'UNKNOWN'}`,
+      confirmation: null,
+    };
+  }
+
+  const txStatus = queryRes.vnp_TransactionStatus ?? '';
+  if (txStatus === '00') {
+    if (!paymentRepository.isVnpayAmountMatching(Number(queryRes.vnp_Amount), transaction.SoTien)) {
+      console.warn(
+        `[VNPay querydr] Lệch số tiền cho txnRef=${transaction.MaGiaoDichNgoai}: nhận=${queryRes.vnp_Amount}, mong đợi=${Math.round(Number(transaction.SoTien) * 100)}`,
+      );
+      return { gatewayStatus: 'AMOUNT_MISMATCH', confirmation: null };
+    }
+
+    const confirmation = await processPaymentConfirmation({
+      maGiaoDich: transaction.MaGiaoDich,
+      isSuccess: true,
+      maTaiKhoan,
+    });
+    return { gatewayStatus: '00', confirmation };
+  }
+
+  if (txStatus === '01' || txStatus === '') {
+    return { gatewayStatus: txStatus || 'PENDING', confirmation: null };
+  }
+
+  const confirmation = await processPaymentConfirmation({
+    maGiaoDich: transaction.MaGiaoDich,
+    isSuccess: false,
+    maTaiKhoan,
+  });
+  return { gatewayStatus: txStatus, confirmation };
+};
+
+export const checkVnpayStatus = async (
+  maGiaoDich: string,
+  maTaiKhoan: string,
+  clientIp = '127.0.0.1',
+) => {
   const customer = await findCustomerByAccountId(maTaiKhoan);
   if (!customer) {
     throw new BadRequestError('Tài khoản không phải là khách hàng hợp lệ.');
@@ -571,12 +635,105 @@ export const checkVnpayStatus = async (maGiaoDich: string, maTaiKhoan: string) =
     throw new BadRequestError('Bạn không có quyền xem thông tin giao dịch này.');
   }
 
+  if (transaction.TrangThai === 'CHO_XU_LY' && transaction.MaGiaoDichNgoai) {
+    try {
+      await syncVnpayTransactionWithGateway(transaction, clientIp, maTaiKhoan);
+    } catch (err) {
+      console.error('[Sync Status checkVnpayStatus] Lỗi khi đồng bộ từ VNPay querydr:', err);
+    }
+  }
+
+  const latest = await paymentRepository.findTransactionStatusSnapshot(transaction.MaGiaoDich);
+  const current = latest ?? transaction;
+
   return {
-    status: transaction.TrangThai,
-    bookingStatus: transaction.PhieuDatVe.TrangThai,
-    amount: Number(transaction.SoTien),
-    maGiaoDich: transaction.MaGiaoDich,
-    maPhieuDat: transaction.MaPhieuDat,
+    status: current.TrangThai,
+    bookingStatus: current.PhieuDatVe.TrangThai,
+    amount: Number(current.SoTien),
+    maGiaoDich: current.MaGiaoDich,
+    maPhieuDat: current.MaPhieuDat,
+  };
+};
+
+/**
+ * Admin reconciliation against PayOS or VNPay for pending (`CHO_XU_LY`)
+ * or failed (`THAT_BAI`, late-payment recovery) online transactions.
+ */
+export const reconcileTransaction = async (maGiaoDich: string, clientIp = '127.0.0.1') => {
+  const transaction = await paymentRepository.findTransactionByIdForReconcile(maGiaoDich);
+  if (!transaction) {
+    throw new NotFoundError('Không tìm thấy giao dịch.');
+  }
+
+  if (transaction.PhuongThuc !== 'PAYOS' && transaction.PhuongThuc !== 'VNPAY') {
+    throw new BadRequestError('Chỉ hỗ trợ đối soát giao dịch trực tuyến PayOS hoặc VNPay.');
+  }
+
+  const previousStatus = transaction.TrangThai;
+  if (previousStatus === 'THANH_CONG' || previousStatus === 'DA_HOAN_TIEN') {
+    return {
+      maGiaoDich: transaction.MaGiaoDich,
+      maPhieuDat: transaction.MaPhieuDat,
+      phuongThuc: transaction.PhuongThuc,
+      previousStatus,
+      currentStatus: previousStatus,
+      bookingStatus: transaction.PhieuDatVe.TrangThai,
+      gatewayStatus: 'SKIPPED_FINALIZED',
+      reconciled: false,
+      outcome: 'ALREADY_PROCESSED' as const,
+    };
+  }
+
+  if (!transaction.MaGiaoDichNgoai) {
+    throw new BadRequestError('Giao dịch chưa có mã tham chiếu cổng thanh toán để đối soát.');
+  }
+
+  let gatewayStatus = 'UNKNOWN';
+  let confirmation: ProcessPaymentConfirmationResult | null = null;
+
+  if (transaction.PhuongThuc === 'PAYOS') {
+    const payosLink = await payOS.paymentRequests.get(Number(transaction.MaGiaoDichNgoai));
+    gatewayStatus = payosLink.status;
+
+    if (payosLink.status === 'PAID') {
+      const paidAmount = Number(
+        (payosLink as { amountPaid?: number; amount?: number }).amountPaid ?? payosLink.amount,
+      );
+      if (!paymentRepository.isAmountMatchingVnd(paidAmount, transaction.SoTien)) {
+        throw new BadRequestError('Số tiền từ PayOS không khớp với giao dịch.');
+      }
+      confirmation = await processPaymentConfirmation({
+        maGiaoDich: transaction.MaGiaoDich,
+        isSuccess: true,
+      });
+    } else if (['CANCELLED', 'EXPIRED', 'FAILED'].includes(payosLink.status)) {
+      confirmation = await processPaymentConfirmation({
+        maGiaoDich: transaction.MaGiaoDich,
+        isSuccess: false,
+      });
+    }
+  } else {
+    const syncResult = await syncVnpayTransactionWithGateway(transaction, clientIp, null);
+    gatewayStatus = syncResult.gatewayStatus;
+    if (gatewayStatus === 'AMOUNT_MISMATCH') {
+      throw new BadRequestError('Số tiền từ VNPay không khớp với giao dịch.');
+    }
+    confirmation = syncResult.confirmation;
+  }
+
+  const latest = await paymentRepository.findTransactionStatusSnapshot(transaction.MaGiaoDich);
+  const current = latest ?? transaction;
+
+  return {
+    maGiaoDich: current.MaGiaoDich,
+    maPhieuDat: current.MaPhieuDat,
+    phuongThuc: current.PhuongThuc,
+    previousStatus,
+    currentStatus: current.TrangThai,
+    bookingStatus: current.PhieuDatVe.TrangThai,
+    gatewayStatus,
+    reconciled: Boolean(confirmation && !confirmation.alreadyProcessed),
+    outcome: confirmation?.outcome ?? 'UNCHANGED',
   };
 };
 
