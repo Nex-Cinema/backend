@@ -1,4 +1,4 @@
-import { SuatChieu, Prisma } from '@prisma/client';
+import { Prisma, SuatChieu, TrangThaiGheSuatChieu } from '@prisma/client';
 import prisma from '../../../config/prisma';
 import {
   findSuatChieus,
@@ -8,8 +8,12 @@ import {
   findGheSuatChieusByShowtime,
   findShowtimeForSeatMap,
 } from './suatchieu.repository';
-import { releaseExpiredHolds } from './ghesuatchieu.repository';
-import { CreateSuatChieuInput, UpdateSuatChieuInput } from './suatchieu.validator';
+import { lockSeatsForUpdate, releaseExpiredHolds } from './ghesuatchieu.repository';
+import {
+  CreateSuatChieuInput,
+  ToggleSeatMaintenanceInput,
+  UpdateSuatChieuInput,
+} from './suatchieu.validator';
 import { BadRequestError, NotFoundError } from '../../../utils/errors';
 import { combineShowtimeDateTime } from '../../../utils/showtimeDateTime';
 import { calculateSeatPrice, formatSeatLabel } from '../../../utils/seatPricing';
@@ -355,66 +359,151 @@ export const getSeatsOfShowtimeService = async (maSuatChieu: string): Promise<an
   return findGheSuatChieusByShowtime(maSuatChieu);
 };
 
+interface SeatMapRowData {
+  MaGheSuatChieu: string | null;
+  MaGhe: string;
+  TenGhe: string;
+  LoaiGhe: string;
+  SoThuTu: number;
+  DoRongCot: number;
+  SucChua: number;
+  TenLoaiGhe: string;
+  GiaPhuThuLoaiGhe: number;
+  TrangThai: TrangThaiGheSuatChieu;
+  ThoiGianGiuGhe: Date | null;
+  GiaVeTinhToan: number;
+  _row: string;
+}
+
+const resolveShowtimeSeatStatus = (
+  gsc: {
+    TrangThai: TrangThaiGheSuatChieu;
+    KhaDung: boolean;
+    ThoiGianGiuGhe: Date | null;
+    Ghe: { KhaDung: boolean; LoaiGhe?: { KhaDung?: boolean } };
+  },
+  now: Date,
+): { finalStatus: TrangThaiGheSuatChieu; finalExpiry: Date | null } => {
+  const seatTypeActive = gsc.Ghe.LoaiGhe?.KhaDung ?? true;
+  if (
+    gsc.TrangThai === TrangThaiGheSuatChieu.BAO_TRI
+    || !gsc.KhaDung
+    || !gsc.Ghe.KhaDung
+    || !seatTypeActive
+  ) {
+    return { finalStatus: TrangThaiGheSuatChieu.BAO_TRI, finalExpiry: null };
+  }
+  const isExpired =
+    gsc.TrangThai === TrangThaiGheSuatChieu.DANG_GIU
+    && Boolean(gsc.ThoiGianGiuGhe && new Date(gsc.ThoiGianGiuGhe) < now);
+  return {
+    finalStatus: isExpired ? TrangThaiGheSuatChieu.TRONG : gsc.TrangThai,
+    finalExpiry: isExpired ? null : gsc.ThoiGianGiuGhe,
+  };
+};
+
+type SeatMapShowtime = NonNullable<Awaited<ReturnType<typeof findShowtimeForSeatMap>>>;
+
+const mapShowtimeSeatEntry = (
+  gsc: SeatMapShowtime['GheSuatChieus'][number],
+  now: Date,
+): SeatMapRowData => {
+  const seatSurcharge = Number(gsc.Ghe.LoaiGhe.PhuThu);
+  const { finalStatus, finalExpiry } = resolveShowtimeSeatStatus(gsc, now);
+  return {
+    MaGheSuatChieu: gsc.MaGheSuatChieu,
+    MaGhe: gsc.MaGhe,
+    TenGhe: formatSeatLabel(gsc.Ghe.ViTriDay, gsc.Ghe.ViTriCot, gsc.Ghe.DoRongCot),
+    LoaiGhe: gsc.Ghe.MaLoaiGhe,
+    SoThuTu: gsc.Ghe.ViTriCot,
+    DoRongCot: gsc.Ghe.DoRongCot,
+    SucChua: gsc.Ghe.SucChua,
+    TenLoaiGhe: gsc.Ghe.LoaiGhe.TenLoaiGhe,
+    GiaPhuThuLoaiGhe: seatSurcharge,
+    TrangThai: finalStatus,
+    ThoiGianGiuGhe: finalExpiry,
+    GiaVeTinhToan: Number(gsc.GiaVe),
+    _row: gsc.Ghe.ViTriDay,
+  };
+};
+
+const mapRoomMaintenanceSeatEntry = (
+  ghe: SeatMapShowtime['PhongChieu']['Ghes'][number],
+  basePrice: number,
+  roomSurcharge: number,
+  daySurcharge: number,
+): SeatMapRowData => {
+  const seatSurcharge = Number(ghe.LoaiGhe.PhuThu);
+  return {
+    MaGheSuatChieu: null,
+    MaGhe: ghe.MaGhe,
+    TenGhe: formatSeatLabel(ghe.ViTriDay, ghe.ViTriCot, ghe.DoRongCot),
+    LoaiGhe: ghe.MaLoaiGhe,
+    SoThuTu: ghe.ViTriCot,
+    DoRongCot: ghe.DoRongCot,
+    SucChua: ghe.SucChua,
+    TenLoaiGhe: ghe.LoaiGhe.TenLoaiGhe,
+    GiaPhuThuLoaiGhe: seatSurcharge,
+    TrangThai: TrangThaiGheSuatChieu.BAO_TRI,
+    ThoiGianGiuGhe: null,
+    GiaVeTinhToan: calculateSeatPrice(basePrice, roomSurcharge, daySurcharge, seatSurcharge, ghe.SucChua),
+    _row: ghe.ViTriDay,
+  };
+};
+
+const buildSeatMapEntries = (
+  sc: SeatMapShowtime,
+  basePrice: number,
+  roomSurcharge: number,
+  daySurcharge: number,
+  now: Date,
+) => {
+  const showtimeSeatIdsByGhe = new Set(sc.GheSuatChieus.map((gsc) => gsc.MaGhe));
+  const entries = sc.GheSuatChieus.map((gsc) => mapShowtimeSeatEntry(gsc, now));
+
+  for (const ghe of sc.PhongChieu.Ghes ?? []) {
+    if (!ghe.KhaDung && !showtimeSeatIdsByGhe.has(ghe.MaGhe)) {
+      entries.push(mapRoomMaintenanceSeatEntry(ghe, basePrice, roomSurcharge, daySurcharge));
+    }
+  }
+
+  return entries
+    .sort((a, b) => a._row.localeCompare(b._row) || a.SoThuTu - b.SoThuTu)
+    .map(({ _row, ...seat }) => seat);
+};
+
+const computeShowtimeEndTime = (sc: SeatMapShowtime): Date => {
+  const rawEnd = (sc as { GioKetThuc?: Date | string }).GioKetThuc;
+  if (rawEnd) {
+    return new Date(rawEnd);
+  }
+  const end = new Date(sc.GioChieu);
+  end.setMinutes(end.getMinutes() + sc.Phim.ThoiLuong);
+  return end;
+};
+
 /**
  * Service to get seat map and seat statuses for a showtime
  */
 export const getSeatMap = async (maSuatChieu: string) => {
   const now = new Date();
-
-  // 1. Release expired holds for this showtime first
   await releaseExpiredHolds(now, maSuatChieu);
 
-  // 2. Fetch showtime with all related entities
   const sc = await findShowtimeForSeatMap(maSuatChieu);
   if (!sc) {
     throw new NotFoundError(`Không tìm thấy suất chiếu với mã: ${maSuatChieu}`);
-  }
-
-  // 3. Format/Calculate showtime times
-  let gioKetThuc = (sc as any).GioKetThuc;
-  if (!gioKetThuc) {
-    gioKetThuc = new Date(sc.GioChieu);
-    gioKetThuc.setMinutes(gioKetThuc.getMinutes() + sc.Phim.ThoiLuong);
-  } else {
-    gioKetThuc = new Date(gioKetThuc);
   }
 
   const basePrice = Number(sc.GiaVeGoc);
   const roomSurcharge = Number(sc.PhongChieu.LoaiPhong.PhuThu);
   const daySurcharge = Number(sc.LoaiNgay.PhuThu);
 
-  // 4. Map Ghes list
-  const ghes = sc.GheSuatChieus.map((gsc) => {
-    const seatSurcharge = Number(gsc.Ghe.LoaiGhe.PhuThu);
-    const calculatedPrice = calculateSeatPrice(basePrice, roomSurcharge, daySurcharge, seatSurcharge, gsc.Ghe.SucChua);
-
-    // Check if the hold is expired in-memory (redundancy fallback)
-    const isExpired = gsc.TrangThai === 'DANG_GIU' && gsc.ThoiGianGiuGhe && new Date(gsc.ThoiGianGiuGhe) < now;
-    const finalStatus = isExpired ? 'TRONG' : gsc.TrangThai;
-    const finalExpiry = isExpired ? null : gsc.ThoiGianGiuGhe;
-
-    return {
-      MaGheSuatChieu: gsc.MaGheSuatChieu,
-      MaGhe: gsc.MaGhe,
-      TenGhe: formatSeatLabel(gsc.Ghe.ViTriDay, gsc.Ghe.ViTriCot, gsc.Ghe.DoRongCot),
-      LoaiGhe: gsc.Ghe.MaLoaiGhe,
-      SoThuTu: gsc.Ghe.ViTriCot,
-      DoRongCot: gsc.Ghe.DoRongCot,
-      SucChua: gsc.Ghe.SucChua,
-      TenLoaiGhe: gsc.Ghe.LoaiGhe.TenLoaiGhe,
-      GiaPhuThuLoaiGhe: seatSurcharge,
-      TrangThai: finalStatus,
-      ThoiGianGiuGhe: finalExpiry,
-      GiaVeTinhToan: calculatedPrice,
-    };
-  });
-
   return {
     SuatChieu: {
       MaSuatChieu: sc.MaSuatChieu,
       NgayChieu: sc.NgayChieu,
       GioChieu: sc.GioChieu,
-      GioKetThuc: gioKetThuc,
+      GioKetThuc: computeShowtimeEndTime(sc),
       GiaVeGoc: basePrice,
     },
     Phim: {
@@ -423,10 +512,7 @@ export const getSeatMap = async (maSuatChieu: string) => {
       ThoiLuong: sc.Phim.ThoiLuong,
       GioiHanTuoi: sc.Phim.GioiHanTuoi,
     },
-    PhongChieu: {
-      MaPhongChieu: sc.PhongChieu.MaPhong,
-      TenPhong: sc.PhongChieu.TenPhong,
-    },
+    PhongChieu: { MaPhongChieu: sc.PhongChieu.MaPhong, TenPhong: sc.PhongChieu.TenPhong },
     LoaiPhong: {
       MaLoaiPhong: sc.PhongChieu.LoaiPhong.MaLoaiPhong,
       TenLoaiPhong: sc.PhongChieu.LoaiPhong.TenLoaiPhong,
@@ -438,6 +524,125 @@ export const getSeatMap = async (maSuatChieu: string) => {
       TongCot: sc.PhongChieu.SoDoGhe.SoCot,
       CauTruc: sc.PhongChieu.SoDoGhe.CauTruc,
     },
-    Ghe: ghes,
+    Ghe: buildSeatMapEntries(sc, basePrice, roomSurcharge, daySurcharge, now),
+  };
+};
+
+const lockSeatsForMaintenanceTx = async (
+  tx: Prisma.TransactionClient,
+  maSuatChieu: string,
+  sortedSeatIds: string[],
+): Promise<void> => {
+  const locked = await tx.gheSuatChieu.updateMany({
+    where: {
+      MaSuatChieu: maSuatChieu,
+      MaGheSuatChieu: { in: sortedSeatIds },
+      TrangThai: TrangThaiGheSuatChieu.TRONG,
+      KhaDung: true,
+      Ghe: { KhaDung: true, LoaiGhe: { KhaDung: true } },
+    },
+    data: {
+      TrangThai: TrangThaiGheSuatChieu.BAO_TRI,
+      ThoiGianGiuGhe: null,
+      MaTaiKhoanGiu: null,
+    },
+  });
+  if (locked.count !== sortedSeatIds.length) {
+    throw new BadRequestError(
+      'Chỉ có thể khóa bảo trì các ghế đang ở trạng thái trống (TRONG).',
+    );
+  }
+};
+
+const unlockSeatsFromMaintenanceTx = async (
+  tx: Prisma.TransactionClient,
+  maSuatChieu: string,
+  sortedSeatIds: string[],
+): Promise<void> => {
+  const roomLockedSeat = await tx.gheSuatChieu.findFirst({
+    where: {
+      MaSuatChieu: maSuatChieu,
+      MaGheSuatChieu: { in: sortedSeatIds },
+      Ghe: { OR: [{ KhaDung: false }, { LoaiGhe: { KhaDung: false } }] },
+    },
+    select: { MaGheSuatChieu: true },
+  });
+  if (roomLockedSeat) {
+    throw new BadRequestError(
+      'Ghế hoặc loại ghế đang bị khóa ở cấp phòng chiếu, vui lòng mở khóa tại cấu hình phòng chiếu trước.',
+    );
+  }
+
+  const unlocked = await tx.gheSuatChieu.updateMany({
+    where: {
+      MaSuatChieu: maSuatChieu,
+      MaGheSuatChieu: { in: sortedSeatIds },
+      Ghe: { KhaDung: true, LoaiGhe: { KhaDung: true } },
+      OR: [
+        { TrangThai: TrangThaiGheSuatChieu.BAO_TRI },
+        { TrangThai: TrangThaiGheSuatChieu.TRONG, KhaDung: false },
+      ],
+    },
+    data: {
+      TrangThai: TrangThaiGheSuatChieu.TRONG,
+      KhaDung: true,
+      ThoiGianGiuGhe: null,
+      MaTaiKhoanGiu: null,
+    },
+  });
+  if (unlocked.count !== sortedSeatIds.length) {
+    throw new BadRequestError(
+      'Chỉ có thể mở khóa các ghế đang ở trạng thái bảo trì (BAO_TRI).',
+    );
+  }
+};
+
+/**
+ * Admin toggle maintenance lock (BAO_TRI) for specific showtime seats without overwriting DANG_GIU/DA_DAT.
+ */
+export const toggleSeatMaintenanceService = async (
+  maSuatChieu: string,
+  input: ToggleSeatMaintenanceInput,
+) => {
+  const showtime = await prisma.suatChieu.findFirst({
+    where: { MaSuatChieu: maSuatChieu, KhaDung: true },
+  });
+  if (!showtime) {
+    throw new NotFoundError('Không tìm thấy suất chiếu');
+  }
+
+  const now = new Date();
+  if (combineShowtimeDateTime(showtime.NgayChieu, showtime.GioChieu) <= now) {
+    throw new BadRequestError(
+      'Suất chiếu đã bắt đầu hoặc đã diễn ra, không thể thay đổi trạng thái bảo trì ghế.',
+    );
+  }
+
+  const sortedSeatIds = Array.from(new Set(input.DanhSachMaGheSuatChieu)).sort();
+
+  // Release expired holds before locking target seats to avoid cross-set seat lock inversion.
+  await releaseExpiredHolds(now, maSuatChieu);
+
+  const updatedSeats = await prisma.$transaction(async (tx) => {
+    const lockedIds = await lockSeatsForUpdate(tx, sortedSeatIds, maSuatChieu);
+    if (lockedIds.length !== sortedSeatIds.length) {
+      throw new NotFoundError('Một hoặc nhiều ghế không thuộc suất chiếu này.');
+    }
+
+    if (input.BaoTri) {
+      await lockSeatsForMaintenanceTx(tx, maSuatChieu, sortedSeatIds);
+    } else {
+      await unlockSeatsFromMaintenanceTx(tx, maSuatChieu, sortedSeatIds);
+    }
+
+    return tx.gheSuatChieu.findMany({
+      where: { MaSuatChieu: maSuatChieu, MaGheSuatChieu: { in: sortedSeatIds } },
+      select: { MaGheSuatChieu: true, TrangThai: true },
+    });
+  });
+
+  return {
+    MaSuatChieu: maSuatChieu,
+    DanhSachGhe: updatedSeats,
   };
 };

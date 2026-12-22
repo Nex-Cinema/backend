@@ -66,6 +66,7 @@ export const findHeldSeatsForPayment = async (
       MaTaiKhoanGiu: maTaiKhoan,
       ThoiGianGiuGhe: { gte: now },
       KhaDung: true,
+      Ghe: { KhaDung: true, LoaiGhe: { KhaDung: true } },
     },
     include: {
       Ghe: true,
@@ -167,7 +168,17 @@ export const findAffectedRowSnapshotsTx = async (
 
   const lockedSeats = await tx.gheSuatChieu.findMany({
     where: { MaSuatChieu: maSuatChieu, Ghe: { ViTriDay: { in: rowNames } } },
-    include: { Ghe: { select: { ViTriDay: true, ViTriCot: true, DoRongCot: true } } },
+    include: {
+      Ghe: {
+        select: {
+          ViTriDay: true,
+          ViTriCot: true,
+          DoRongCot: true,
+          KhaDung: true,
+          LoaiGhe: { select: { KhaDung: true } },
+        },
+      },
+    },
     orderBy: [{ Ghe: { ViTriDay: 'asc' } }, { Ghe: { ViTriCot: 'asc' } }],
   });
 
@@ -176,7 +187,7 @@ export const findAffectedRowSnapshotsTx = async (
     viTriDay: seat.Ghe.ViTriDay,
     viTriCot: seat.Ghe.ViTriCot,
     doRongCot: seat.Ghe.DoRongCot,
-    khaDung: seat.KhaDung,
+    khaDung: seat.KhaDung && seat.Ghe.KhaDung && (seat.Ghe.LoaiGhe?.KhaDung ?? true),
     trangThai: seat.TrangThai,
     maTaiKhoanGiu: seat.MaTaiKhoanGiu,
     thoiGianGiuGhe: seat.ThoiGianGiuGhe,

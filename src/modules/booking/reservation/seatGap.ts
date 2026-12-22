@@ -41,7 +41,7 @@ const splitRowIntoContiguousSegments = (rowSeats: RowSeatSnapshot[]): RowSeatSna
   let current: RowSeatSnapshot[] = [];
 
   for (const seat of sorted) {
-    if (!seat.khaDung) {
+    if (!seat.khaDung || seat.trangThai === TrangThaiGheSuatChieu.BAO_TRI) {
       if (current.length > 0) {
         segments.push(current);
         current = [];
