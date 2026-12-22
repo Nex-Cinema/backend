@@ -108,7 +108,9 @@ export const findAffectedRowSnapshotsTx = async (
 
   const lockedSeats = await tx.gheSuatChieu.findMany({
     where: { MaSuatChieu: maSuatChieu, Ghe: { ViTriDay: { in: rowNames } } },
-    include: { Ghe: { select: { ViTriDay: true, ViTriCot: true, DoRongCot: true } } },
+    include: {
+      Ghe: { select: { ViTriDay: true, ViTriCot: true, DoRongCot: true, KhaDung: true } },
+    },
     orderBy: [{ Ghe: { ViTriDay: 'asc' } }, { Ghe: { ViTriCot: 'asc' } }],
   });
 
@@ -117,7 +119,7 @@ export const findAffectedRowSnapshotsTx = async (
     viTriDay: seat.Ghe.ViTriDay,
     viTriCot: seat.Ghe.ViTriCot,
     doRongCot: seat.Ghe.DoRongCot,
-    khaDung: seat.KhaDung,
+    khaDung: seat.KhaDung && seat.Ghe.KhaDung,
     trangThai: seat.TrangThai,
     maTaiKhoanGiu: seat.MaTaiKhoanGiu,
     thoiGianGiuGhe: seat.ThoiGianGiuGhe,

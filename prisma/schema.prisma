@@ -23,6 +23,7 @@ enum TrangThaiGheSuatChieu {
   TRONG
   DA_DAT
   DANG_GIU
+  BAO_TRI
 }
 
 enum TrangThaiPhieuDatVe {
