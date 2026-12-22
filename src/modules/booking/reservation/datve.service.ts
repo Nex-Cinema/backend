@@ -20,6 +20,7 @@ import {
   findHeldSeatsForPayment,
   findPendingRefundRequest,
   findSuccessfulTransactionByBooking,
+  lockCustomerForCheckoutTx,
   type PendingBookingWithDetails,
   releaseHeldSeats,
 } from './datve.repository';
@@ -216,9 +217,7 @@ const holdSeatsWithGapCheckTx = async (
   },
 ) => {
   const { maSuatChieu, sortedSeatIds, maTaiKhoan, expireAt, now } = params;
-  await releaseExpiredHolds(now, maSuatChieu, tx);
-
-  const rowSeats = await findAffectedRowSnapshotsTx(tx, maSuatChieu, sortedSeatIds);
+  const rowSeats = await findAffectedRowSnapshotsTx(tx, maSuatChieu, sortedSeatIds, 'neighborhood');
   const rowSeatMap = new Map(rowSeats.map((s) => [s.maGheSuatChieu, s]));
   const allHoldable = sortedSeatIds.every((id) => {
     const seat = rowSeatMap.get(id);
@@ -252,6 +251,7 @@ export const giuGhe = async (
   const sortedSeatIds = sortUniqueIds(seatIds);
   const expireAt = new Date(now.getTime() + milliseconds.minutes(settings.ThoiGianGiuGhePhut));
 
+  await releaseExpiredHolds(now, maSuatChieu);
   const updatedSeats = await prisma.$transaction((tx) =>
     holdSeatsWithGapCheckTx(tx, { maSuatChieu, sortedSeatIds, maTaiKhoan, expireAt, now }),
   );
@@ -279,9 +279,11 @@ export const huyGiuGhe = async (
   const sortedSeatIds = sortUniqueIds(seatIds);
   const customer = await findCustomerByAccountId(maTaiKhoan);
 
-  return prisma.$transaction(async (tx) => {
-    await releaseExpiredHolds(now, maSuatChieu, tx);
+  // Release expired holds outside the main transaction so the global lock order
+  // (giao_dich -> phieu_dat_ve -> ghe_suat_chieu) is never inverted.
+  await releaseExpiredHolds(now, maSuatChieu);
 
+  return prisma.$transaction(async (tx) => {
     if (customer) {
       await cancelPendingBookingsForReleasedSeatsTx(tx, customer.MaKhachHang, sortedSeatIds);
     }
@@ -433,7 +435,7 @@ const validateSeatsAndPriceForPendingTx = async (
   maTaiKhoan: string,
   now: Date,
 ) => {
-  const rowSeats = await findAffectedRowSnapshotsTx(tx, maSuatChieu, sortedSeatIds);
+  const rowSeats = await findAffectedRowSnapshotsTx(tx, maSuatChieu, sortedSeatIds, 'selectedOnly');
   const heldSeats = await findHeldSeatsForPayment(maSuatChieu, sortedSeatIds, maTaiKhoan, now, tx);
   if (heldSeats.length !== sortedSeatIds.length) {
     throw new BadRequestError('Một hoặc nhiều ghế đã hết hạn giữ hoặc không thuộc quyền sở hữu của bạn.');
@@ -524,6 +526,41 @@ const recoverConcurrentIdempotencyBooking = async (params: {
   });
 };
 
+const runCheckoutTransaction = async (params: {
+  maKhachHang: string;
+  maSuatChieu: string;
+  sortedSeatIds: string[];
+  phuongThuc: 'VNPAY' | 'PAYOS';
+  maTaiKhoan: string;
+  paymentExpiresAt: Date;
+  now: Date;
+  normalizedKey?: string;
+}) =>
+  prisma.$transaction(async (tx) => {
+    await lockCustomerForCheckoutTx(tx, params.maKhachHang);
+
+    const reused = await tryReuseExistingPendingBookingTx(tx, {
+      maKhachHang: params.maKhachHang,
+      maSuatChieu: params.maSuatChieu,
+      sortedSeatIds: params.sortedSeatIds,
+      phuongThuc: params.phuongThuc,
+      now: params.now,
+      idempotencyKey: params.normalizedKey,
+    });
+    if (reused) return reused;
+
+    return createNewPendingBookingTx(tx, {
+      maKhachHang: params.maKhachHang,
+      maSuatChieu: params.maSuatChieu,
+      sortedSeatIds: params.sortedSeatIds,
+      phuongThuc: params.phuongThuc,
+      maTaiKhoan: params.maTaiKhoan,
+      paymentExpiresAt: params.paymentExpiresAt,
+      now: params.now,
+      idempotencyKey: params.normalizedKey,
+    });
+  });
+
 export const thanhToan = async (
   maSuatChieu: string,
   seatIds: string[],
@@ -545,30 +582,20 @@ export const thanhToan = async (
     now.getTime() + milliseconds.minutes(settings.ThoiGianGiuGhePhut),
   );
 
+  // Release expired holds before starting the checkout transaction so we never
+  // acquire ghe_suat_chieu locks before khach_hang -> giao_dich -> phieu_dat_ve.
+  await releaseExpiredHolds(now, maSuatChieu);
+
   try {
-    return await prisma.$transaction(async (tx) => {
-      await releaseExpiredHolds(now, maSuatChieu, tx);
-
-      const reused = await tryReuseExistingPendingBookingTx(tx, {
-        maKhachHang: customer.MaKhachHang,
-        maSuatChieu,
-        sortedSeatIds,
-        phuongThuc,
-        now,
-        idempotencyKey: normalizedKey,
-      });
-      if (reused) return reused;
-
-      return createNewPendingBookingTx(tx, {
-        maKhachHang: customer.MaKhachHang,
-        maSuatChieu,
-        sortedSeatIds,
-        phuongThuc,
-        maTaiKhoan,
-        paymentExpiresAt,
-        now,
-        idempotencyKey: normalizedKey,
-      });
+    return await runCheckoutTransaction({
+      maKhachHang: customer.MaKhachHang,
+      maSuatChieu,
+      sortedSeatIds,
+      phuongThuc,
+      maTaiKhoan,
+      paymentExpiresAt,
+      now,
+      normalizedKey,
     });
   } catch (error) {
     if (

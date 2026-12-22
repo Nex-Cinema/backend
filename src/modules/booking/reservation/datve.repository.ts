@@ -9,6 +9,18 @@ const { lockSeatsForUpdate } = seatHoldOperations;
 const sortUniqueIds = (ids: string[]): string[] =>
   Array.from(new Set(ids)).sort();
 
+export const lockCustomerForCheckoutTx = async (
+  tx: Prisma.TransactionClient,
+  maKhachHang: string,
+): Promise<void> => {
+  await tx.$queryRaw<Array<{ MaKhachHang: string }>>`
+    SELECT MaKhachHang
+    FROM khach_hang
+    WHERE MaKhachHang = ${maKhachHang}
+    FOR UPDATE
+  `;
+};
+
 export const lockBookingTransactionsAndHeaders = async (
   tx: Prisma.TransactionClient,
   bookingIds: string[],
@@ -63,48 +75,95 @@ export const findHeldSeatsForPayment = async (
   });
 };
 
-const findTargetRowNamesTx = async (
+export type RowSnapshotLockScope = 'neighborhood' | 'selectedOnly';
+
+interface SeatSpanRef {
+  MaGheSuatChieu: string;
+  Ghe: { ViTriDay: string; ViTriCot: number; DoRongCot: number };
+}
+
+const isWithinGapNeighborhood = (
+  seat: SeatSpanRef,
+  targetsByRow: Map<string, Array<{ startCol: number; endCol: number }>>,
+): boolean => {
+  const ranges = targetsByRow.get(seat.Ghe.ViTriDay);
+  if (!ranges) return false;
+  const seatStart = seat.Ghe.ViTriCot;
+  const seatEnd = seat.Ghe.ViTriCot + seat.Ghe.DoRongCot - 1;
+  return ranges.some(
+    (target) => seatEnd >= target.startCol - 2 && seatStart <= target.endCol + 2,
+  );
+};
+
+const selectSeatIdsToLockForRowTx = async (
   tx: Prisma.TransactionClient,
   maSuatChieu: string,
   sortedSeatIds: string[],
+  targetSeats: SeatSpanRef[],
+  lockScope: RowSnapshotLockScope,
 ): Promise<string[]> => {
-  const targetRows = await tx.gheSuatChieu.findMany({
-    where: {
-      MaSuatChieu: maSuatChieu,
-      MaGheSuatChieu: { in: sortedSeatIds },
-    },
+  if (lockScope === 'selectedOnly') {
+    return sortedSeatIds;
+  }
+
+  const targetsByRow = new Map<string, Array<{ startCol: number; endCol: number }>>();
+  for (const target of targetSeats) {
+    const list = targetsByRow.get(target.Ghe.ViTriDay) ?? [];
+    list.push({
+      startCol: target.Ghe.ViTriCot,
+      endCol: target.Ghe.ViTriCot + target.Ghe.DoRongCot - 1,
+    });
+    targetsByRow.set(target.Ghe.ViTriDay, list);
+  }
+
+  const rowNames = Array.from(targetsByRow.keys());
+  const rowSeatRefs = await tx.gheSuatChieu.findMany({
+    where: { MaSuatChieu: maSuatChieu, Ghe: { ViTriDay: { in: rowNames } } },
     select: {
-      Ghe: { select: { ViTriDay: true } },
+      MaGheSuatChieu: true,
+      Ghe: { select: { ViTriDay: true, ViTriCot: true, DoRongCot: true } },
     },
   });
 
-  return Array.from(new Set(targetRows.map((item) => item.Ghe.ViTriDay)));
+  const targetSet = new Set(sortedSeatIds);
+  return sortUniqueIds(
+    rowSeatRefs
+      .filter((seat) => targetSet.has(seat.MaGheSuatChieu) || isWithinGapNeighborhood(seat, targetsByRow))
+      .map((seat) => seat.MaGheSuatChieu),
+  );
 };
 
 export const findAffectedRowSnapshotsTx = async (
   tx: Prisma.TransactionClient,
   maSuatChieu: string,
   seatIds: string[],
+  lockScope: RowSnapshotLockScope = 'neighborhood',
 ): Promise<RowSeatSnapshot[]> => {
   const sortedSeatIds = sortUniqueIds(seatIds);
   if (sortedSeatIds.length === 0) {
     return [];
   }
 
-  const rowNames = await findTargetRowNamesTx(tx, maSuatChieu, sortedSeatIds);
+  const targetSeats = await tx.gheSuatChieu.findMany({
+    where: { MaSuatChieu: maSuatChieu, MaGheSuatChieu: { in: sortedSeatIds } },
+    select: {
+      MaGheSuatChieu: true,
+      Ghe: { select: { ViTriDay: true, ViTriCot: true, DoRongCot: true } },
+    },
+  });
+  const rowNames = Array.from(new Set(targetSeats.map((item) => item.Ghe.ViTriDay)));
   if (rowNames.length === 0) {
     return [];
   }
 
-  const rowSeatRefs = await tx.gheSuatChieu.findMany({
-    where: { MaSuatChieu: maSuatChieu, Ghe: { ViTriDay: { in: rowNames } } },
-    select: { MaGheSuatChieu: true },
-  });
-  await lockSeatsForUpdate(
+  const idsToLock = await selectSeatIdsToLockForRowTx(
     tx,
-    rowSeatRefs.map((item) => item.MaGheSuatChieu),
     maSuatChieu,
+    sortedSeatIds,
+    targetSeats,
+    lockScope,
   );
+  await lockSeatsForUpdate(tx, idsToLock, maSuatChieu);
 
   const lockedSeats = await tx.gheSuatChieu.findMany({
     where: { MaSuatChieu: maSuatChieu, Ghe: { ViTriDay: { in: rowNames } } },
