@@ -25,6 +25,10 @@ export const checkInBooking = async (input: CheckInBookingInput) => {
     throw new BadRequestError('Vé đã được sử dụng');
   }
 
+  if (booking.TrangThai === 'CHO_HOAN_TIEN') {
+    throw new BadRequestError('Vé đang chờ duyệt hoàn tiền');
+  }
+
   const hasSuccessfulPayment = booking.GiaoDichs.some(
     (transaction) => transaction.TrangThai === 'THANH_CONG',
   );

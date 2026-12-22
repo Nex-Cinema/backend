@@ -1,7 +1,11 @@
 import { Request, Response } from 'express';
 import * as suatChieuService from './suatchieu.service';
 import { sendSuccess, sendCreated } from '../../../utils/response';
-import { CreateSuatChieuInput, UpdateSuatChieuInput } from './suatchieu.validator';
+import {
+  CreateSuatChieuInput,
+  ToggleSeatMaintenanceInput,
+  UpdateSuatChieuInput,
+} from './suatchieu.validator';
 import { asyncHandler } from '../../../utils/asyncHandler';
 
 export const getDanhSachSuatChieu = asyncHandler(async (req: Request, res: Response) => {
@@ -63,4 +67,19 @@ export const getSeatMap = asyncHandler(async (req: Request, res: Response) => {
   const seatMap = await suatChieuService.getSeatMap(maSuatChieu);
 
   return sendSuccess(res, 'Lấy sơ đồ ghế thành công', seatMap);
+});
+
+/**
+ * PATCH /api/v1/admin/suat-chieu/:maSuatChieu/ghe/bao-tri
+ */
+export const capNhatBaoTriGheSuatChieu = asyncHandler(async (req: Request, res: Response) => {
+  const { maSuatChieu } = req.params as { maSuatChieu: string };
+  const input = req.body as ToggleSeatMaintenanceInput;
+  const result = await suatChieuService.toggleSeatMaintenanceService(maSuatChieu, input);
+
+  return sendSuccess(
+    res,
+    input.BaoTri ? 'Khóa bảo trì ghế suất chiếu thành công' : 'Mở khóa bảo trì ghế suất chiếu thành công',
+    result,
+  );
 });

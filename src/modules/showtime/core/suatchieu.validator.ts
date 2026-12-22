@@ -53,3 +53,24 @@ export type UpdateSuatChieuInput = z.infer<typeof updateSuatChieuSchema>;
 export const showtimeIdParamSchema = z.object({
   maSuatChieu: z.string().uuid('Mã suất chiếu phải là định dạng UUID hợp lệ'),
 });
+
+export const toggleSeatMaintenanceSchema = z.object({
+  DanhSachMaGheSuatChieu: z
+    .array(
+      z.string().uuid('Mã ghế suất chiếu phải là định dạng UUID hợp lệ'),
+      {
+        required_error: 'Danh sách mã ghế suất chiếu là bắt buộc',
+        invalid_type_error: 'Danh sách mã ghế suất chiếu phải là một mảng',
+      },
+    )
+    .min(1, 'Phải chọn ít nhất một ghế')
+    .refine((items) => new Set(items).size === items.length, {
+      message: 'Danh sách mã ghế suất chiếu không được chứa giá trị trùng lặp',
+    }),
+  BaoTri: z.boolean({
+    required_error: 'Trạng thái bảo trì (BaoTri) là bắt buộc',
+    invalid_type_error: 'Trạng thái bảo trì (BaoTri) phải là boolean',
+  }),
+});
+
+export type ToggleSeatMaintenanceInput = z.infer<typeof toggleSeatMaintenanceSchema>;

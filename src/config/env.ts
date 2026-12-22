@@ -64,6 +64,7 @@ export const env = {
   VNPAY_CALLBACK_URL: (process.env.VNPAY_CALLBACK_URL ?? '').trim(),
   VNPAY_FRONTEND_RETURN_URL: (process.env.VNPAY_FRONTEND_RETURN_URL ?? '').trim(),
   VNPAY_IPN_URL: (process.env.VNPAY_IPN_URL ?? '').trim(),
+  VNPAY_API_URL: (process.env.VNPAY_API_URL ?? 'https://sandbox.vnpayment.vn/merchant_webapi/api/transaction').trim(),
   VNPAY_ALLOW_SIGNED_RETURN_CONFIRMATION: process.env.VNPAY_ALLOW_SIGNED_RETURN_CONFIRMATION === 'true',
 
   // Helpers

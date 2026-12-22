@@ -254,18 +254,18 @@ export const findShowtimeForSeatMap = async (maSuatChieu: string) => {
         include: {
           LoaiPhong: true,
           SoDoGhe: true,
+          Ghes: {
+            include: {
+              LoaiGhe: true,
+            },
+            orderBy: [
+              { ViTriDay: 'asc' },
+              { ViTriCot: 'asc' },
+            ],
+          },
         },
       },
       GheSuatChieus: {
-        where: {
-          KhaDung: true,
-          Ghe: {
-            KhaDung: true,
-            LoaiGhe: {
-              KhaDung: true,
-            },
-          },
-        },
         include: {
           Ghe: {
             include: {
@@ -273,6 +273,10 @@ export const findShowtimeForSeatMap = async (maSuatChieu: string) => {
             },
           },
         },
+        orderBy: [
+          { Ghe: { ViTriDay: 'asc' } },
+          { Ghe: { ViTriCot: 'asc' } },
+        ],
       },
     },
   });

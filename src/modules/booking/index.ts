@@ -8,3 +8,9 @@ import { findBookingForCustomer } from './reservation/datve.repository';
 export const bookingQueries = {
   findBookingForCustomer,
 };
+
+export type {
+  ConfirmBookingResult,
+  IBookingDomainService,
+} from './bookingDomain.types';
+export { bookingDomainService, emitSeatStatusChanged } from './bookingDomain.service';

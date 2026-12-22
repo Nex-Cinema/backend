@@ -23,11 +23,13 @@ enum TrangThaiGheSuatChieu {
   TRONG
   DA_DAT
   DANG_GIU
+  BAO_TRI
 }
 
 enum TrangThaiPhieuDatVe {
   CHO_THANH_TOAN
   DA_THANH_TOAN
+  CHO_HOAN_TIEN
   DA_HUY
   HET_HAN
 }
@@ -274,8 +276,11 @@ model GheSuatChieu {
   TaiKhoanGiu   TaiKhoan?      @relation(fields: [MaTaiKhoanGiu], references: [MaTaiKhoan])
   ChiTietDatVes ChiTietDatVe[]
 
+  @@unique([MaSuatChieu, MaGhe])
   @@index([MaSuatChieu])
   @@index([MaGhe])
+  @@index([TrangThai, ThoiGianGiuGhe])
+  @@index([MaTaiKhoanGiu])
   @@map("ghe_suat_chieu")
 }
 
@@ -287,6 +292,8 @@ model PhieuDatVe {
   SoDienThoaiTaiQuay String?          @db.VarChar(20)
   TongTien        Decimal             @db.Decimal(10, 2)
   TrangThai       TrangThaiPhieuDatVe
+  HetHanLuc       DateTime?
+  IdempotencyKey  String?             @unique @db.VarChar(100)
   DaCheckIn       Boolean             @default(false)
   ThoiGianCheckIn DateTime?
   KhaDung         Boolean             @default(true)
@@ -299,6 +306,7 @@ model PhieuDatVe {
   GiaoDichs     GiaoDich[]
 
   @@index([MaKhachHang])
+  @@index([TrangThai, HetHanLuc])
   @@map("phieu_dat_ve")
 }
 
@@ -327,6 +335,9 @@ model GiaoDich {
   SoTien          Decimal             @db.Decimal(10, 2)
   TrangThai       TrangThaiGiaoDich
   MaGiaoDichNgoai String?             @db.VarChar(255)
+  PaymentUrl      String?             @db.Text
+  QrCode          String?             @db.Text
+  HetHanLuc       DateTime?
   NgayGiaoDich    DateTime            @default(now())
   KhaDung         Boolean             @default(true)
   NgayTao         DateTime            @default(now())
@@ -336,7 +347,9 @@ model GiaoDich {
   PhieuDatVe      PhieuDatVe       @relation(fields: [MaPhieuDat], references: [MaPhieuDat])
   LichSuHoanTiens LichSuHoanTien[]
 
+  @@unique([PhuongThuc, MaGiaoDichNgoai])
   @@index([MaPhieuDat])
+  @@index([MaGiaoDichNgoai])
   @@map("giao_dich")
 }
 
@@ -361,6 +374,7 @@ model LichSuHoanTien {
   MaGiaoDich     String            @db.VarChar(36)
   SoTienHoan     Decimal           @db.Decimal(10, 2)
   LyDo           String            @db.Text
+  LyDoTuChoi     String?           @db.Text
   TrangThai      TrangThaiHoanTien
   NgayHoanTien   DateTime?         @db.Date
   TenNganHang    String?           @db.VarChar(100)
