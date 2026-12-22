@@ -1,5 +1,24 @@
 import crypto from 'crypto';
 
+const GMT7_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+/**
+ * Formats a Date as VNPay YYYYMMDDHHmmss explicitly in GMT+7 (UTC+7),
+ * independent of the host machine's local timezone.
+ */
+export const formatVNPayDateGmt7 = (date: Date): string => {
+  const gmt7Date = new Date(date.getTime() + GMT7_OFFSET_MS);
+  const pad = (value: number) => value.toString().padStart(2, '0');
+  return [
+    gmt7Date.getUTCFullYear(),
+    pad(gmt7Date.getUTCMonth() + 1),
+    pad(gmt7Date.getUTCDate()),
+    pad(gmt7Date.getUTCHours()),
+    pad(gmt7Date.getUTCMinutes()),
+    pad(gmt7Date.getUTCSeconds()),
+  ].join('');
+};
+
 /**
  * Normalizes a forwarded client address to the value expected by VNPay.
  */
