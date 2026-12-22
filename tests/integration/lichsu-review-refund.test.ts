@@ -363,11 +363,11 @@ describe('💳 Customer History, Reviews, and Refund Requests Integration Tests'
       expect(res.body.data.SoTienHoan).toBe(100000);
       expect(res.body.data.TrangThai).toBe('CHO_XU_LY');
 
-      // Verify booking status transitioned to DA_HUY
+      // Verify booking status transitioned to CHO_HOAN_TIEN
       const dbBooking = await prisma.phieuDatVe.findUnique({
         where: { MaPhieuDat: booking.MaPhieuDat },
       });
-      expect(dbBooking?.TrangThai).toBe('DA_HUY');
+      expect(dbBooking?.TrangThai).toBe('CHO_HOAN_TIEN');
     });
 
     it('9. Duplicate pending refund request is blocked', async () => {
@@ -472,7 +472,53 @@ describe('💳 Customer History, Reviews, and Refund Requests Integration Tests'
         });
 
       expect(res.status).toBe(400);
-      expect(res.body.message).toContain('đã bắt đầu hoặc đã diễn ra');
+      expect(res.body.message).toContain('60 phút');
+    });
+
+    it('13. Customer sees LyDoTuChoi and can re-submit after a previous refund request is rejected', async () => {
+      await createTestAdmin('refund_reject_admin', 'password123');
+      const adminToken = await loginAndGetToken(app, 'refund_reject_admin', 'password123');
+
+      const firstReq = await request(app)
+        .post('/api/v1/hoan-tien/yeu-cau')
+        .set('Authorization', `Bearer ${customer1Token}`)
+        .send({
+          MaPhieuDat: booking.MaPhieuDat,
+          LyDo: 'Gửi lần 1',
+          TenNganHang: 'MBBank',
+          SoTaiKhoan: '999999',
+          TenChuTaiKhoan: 'NGUYEN VAN A',
+        });
+      expect(firstReq.status).toBe(200);
+      const firstId = firstReq.body.data.MaHoanTien as string;
+
+      const rejectRes = await request(app)
+        .patch(`/api/v1/admin/hoan-tien/${firstId}/tu-choi`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ LyDoTuChoi: 'Sai số tài khoản ngân hàng' });
+      expect(rejectRes.status).toBe(200);
+      expect(rejectRes.body.data.LyDoTuChoi).toBe('Sai số tài khoản ngân hàng');
+
+      const listRes = await request(app)
+        .get('/api/v1/hoan-tien/cua-toi')
+        .set('Authorization', `Bearer ${customer1Token}`);
+      expect(listRes.status).toBe(200);
+      expect(listRes.body.data[0].LyDoTuChoi).toBe('Sai số tài khoản ngân hàng');
+      expect(listRes.body.data[0].PhieuDatVe.TrangThai).toBe('DA_THANH_TOAN');
+
+      const secondReq = await request(app)
+        .post('/api/v1/hoan-tien/yeu-cau')
+        .set('Authorization', `Bearer ${customer1Token}`)
+        .send({
+          MaPhieuDat: booking.MaPhieuDat,
+          LyDo: 'Gửi lại với STK đúng',
+          TenNganHang: 'VCB',
+          SoTaiKhoan: '123456789',
+          TenChuTaiKhoan: 'NGUYEN VAN A',
+        });
+      expect(secondReq.status).toBe(200);
+      expect(secondReq.body.data.TrangThai).toBe('CHO_XU_LY');
+      expect((await prisma.phieuDatVe.findUniqueOrThrow({ where: { MaPhieuDat: booking.MaPhieuDat } })).TrangThai).toBe('CHO_HOAN_TIEN');
     });
   });
 });

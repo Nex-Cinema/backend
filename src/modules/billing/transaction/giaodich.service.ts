@@ -1,6 +1,6 @@
 import {
+  Prisma,
   TrangThaiPhieuDatVe,
-  TrangThaiGheSuatChieu,
   TrangThaiGiaoDich,
   TrangThaiHoanTien,
   PhieuDatVe,
@@ -9,7 +9,13 @@ import {
 import prisma from '../../../config/prisma';
 import { PhieuDatQueryInput, HoanTienInput } from './giaodich.validator';
 import { NotFoundError, BadRequestError } from '../../../utils/errors';
-import { cancelRefundedBooking, claimRefundTransaction } from '../refund/refundSettlement';
+import { bookingDomainService } from '../../booking';
+import {
+  claimRefundTransaction,
+  hasOtherSuccessfulTransactionTx,
+  lockRefundBookingScopeTx,
+} from '../refund/refundSettlement';
+import { reconcileTransaction } from '../payment/payment.service';
 
 export const getDanhSachPhieuDatVe = async (
   query: PhieuDatQueryInput,
@@ -155,119 +161,138 @@ export const getChiTietPhieuDatVe = async (maPhieuDat: string): Promise<any> => 
 };
 
 export const huyPhieuDatVe = async (maPhieuDat: string): Promise<PhieuDatVe> => {
-  const phieuDat = await prisma.phieuDatVe.findUnique({
-    where: { MaPhieuDat: maPhieuDat },
-    include: {
-      ChiTietDatVes: true,
-    },
-  });
+  return prisma.$transaction(
+    async (tx) => {
+      await lockRefundBookingScopeTx(tx, maPhieuDat);
 
-  if (!phieuDat) {
-    throw new NotFoundError('Không tìm thấy phiếu đặt vé');
-  }
-
-  if (phieuDat.TrangThai === TrangThaiPhieuDatVe.DA_HUY) {
-    return phieuDat;
-  }
-
-  if (phieuDat.DaCheckIn) {
-    throw new BadRequestError('Vé đã check-in nên không thể hủy');
-  }
-
-  const updated = await prisma.$transaction(async (tx) => {
-    const claimed = await tx.phieuDatVe.updateMany({
-      where: {
-        MaPhieuDat: maPhieuDat,
-        DaCheckIn: false,
-        TrangThai: { not: TrangThaiPhieuDatVe.DA_HUY },
-      },
-      data: { TrangThai: TrangThaiPhieuDatVe.DA_HUY },
-    });
-    if (claimed.count !== 1) {
-      throw new BadRequestError('Vé đã check-in hoặc phiếu đặt vé đã bị hủy');
-    }
-
-    // Release seats
-    const maGheSuatChieus = phieuDat.ChiTietDatVes.map((ct) => ct.MaGheSuatChieu);
-    if (maGheSuatChieus.length > 0) {
-      await tx.gheSuatChieu.updateMany({
-        where: { MaGheSuatChieu: { in: maGheSuatChieus } },
-        data: { TrangThai: TrangThaiGheSuatChieu.TRONG },
+      const phieuDat = await tx.phieuDatVe.findUnique({
+        where: { MaPhieuDat: maPhieuDat },
       });
-    }
+      if (!phieuDat) {
+        throw new NotFoundError('Không tìm thấy phiếu đặt vé');
+      }
 
-    // Fail pending/processing transactions
-    await tx.giaoDich.updateMany({
-      where: {
-        MaPhieuDat: maPhieuDat,
-        TrangThai: { in: [TrangThaiGiaoDich.CHO_XU_LY] },
-      },
-      data: { TrangThai: TrangThaiGiaoDich.THAT_BAI },
-    });
+      if (phieuDat.TrangThai === TrangThaiPhieuDatVe.DA_HUY) {
+        return phieuDat;
+      }
 
-    return tx.phieuDatVe.findUniqueOrThrow({
-      where: { MaPhieuDat: maPhieuDat },
-    });
-  });
+      if (phieuDat.DaCheckIn) {
+        throw new BadRequestError('Vé đã check-in nên không thể hủy');
+      }
 
-  return updated;
+      if (
+        phieuDat.TrangThai === TrangThaiPhieuDatVe.DA_THANH_TOAN
+        || phieuDat.TrangThai === TrangThaiPhieuDatVe.CHO_HOAN_TIEN
+      ) {
+        throw new BadRequestError(
+          'Phiếu đặt vé đã thanh toán hoặc đang chờ hoàn tiền. Vui lòng sử dụng chức năng hoàn tiền.',
+        );
+      }
+
+      if (phieuDat.TrangThai === TrangThaiPhieuDatVe.HET_HAN) {
+        throw new BadRequestError('Phiếu đặt vé đã hết hạn.');
+      }
+
+      // Fail pending/processing transactions before closing the pending booking.
+      await tx.giaoDich.updateMany({
+        where: {
+          MaPhieuDat: maPhieuDat,
+          TrangThai: { in: [TrangThaiGiaoDich.CHO_XU_LY] },
+        },
+        data: { TrangThai: TrangThaiGiaoDich.THAT_BAI },
+      });
+
+      await bookingDomainService.failBookingFromPayment(tx, {
+        maPhieuDat,
+        maTaiKhoan: null,
+      });
+
+      return tx.phieuDatVe.findUniqueOrThrow({
+        where: { MaPhieuDat: maPhieuDat },
+      });
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+  );
 };
 
 export const hoanTienGiaoDich = async (
   maGiaoDich: string,
   input: HoanTienInput,
 ): Promise<GiaoDich> => {
-  const giaoDich = await prisma.giaoDich.findUnique({
-    where: { MaGiaoDich: maGiaoDich },
-    include: {
-      PhieuDatVe: {
-        include: {
-          ChiTietDatVes: true,
+  return prisma.$transaction(
+    async (tx) => {
+      const stub = await tx.giaoDich.findUnique({
+        where: { MaGiaoDich: maGiaoDich },
+        select: { MaGiaoDich: true, MaPhieuDat: true },
+      });
+      if (!stub) {
+        throw new NotFoundError('Không tìm thấy giao dịch');
+      }
+
+      await lockRefundBookingScopeTx(tx, stub.MaPhieuDat);
+
+      const giaoDich = await tx.giaoDich.findUnique({
+        where: { MaGiaoDich: maGiaoDich },
+        include: { PhieuDatVe: true },
+      });
+      if (!giaoDich) {
+        throw new NotFoundError('Không tìm thấy giao dịch');
+      }
+
+      if (giaoDich.TrangThai !== TrangThaiGiaoDich.THANH_CONG) {
+        throw new BadRequestError('Giao dịch không ở trạng thái thành công');
+      }
+
+      const transactionAmount = Number(giaoDich.SoTien);
+      if (input.SoTienHoan > transactionAmount) {
+        throw new BadRequestError('Số tiền hoàn vượt quá số tiền giao dịch');
+      }
+
+      const pending = await tx.lichSuHoanTien.findFirst({
+        where: { MaGiaoDich: maGiaoDich, TrangThai: 'CHO_XU_LY', KhaDung: true },
+      });
+      if (pending) throw new BadRequestError('Vui lòng xử lý yêu cầu hoàn tiền đang chờ duyệt');
+
+      const isDuplicatePayment = await hasOtherSuccessfulTransactionTx(
+        tx,
+        giaoDich.MaPhieuDat,
+        maGiaoDich,
+      );
+      const isLatePayment =
+        giaoDich.PhieuDatVe.TrangThai === TrangThaiPhieuDatVe.HET_HAN
+        || giaoDich.PhieuDatVe.TrangThai === TrangThaiPhieuDatVe.DA_HUY;
+
+      if (!isDuplicatePayment && !isLatePayment && giaoDich.PhieuDatVe.DaCheckIn) {
+        throw new BadRequestError('Vé đã check-in nên không thể hoàn tiền');
+      }
+
+      await claimRefundTransaction(tx, maGiaoDich, {
+        allowCheckedInForDuplicateOrLate: isDuplicatePayment || isLatePayment,
+      });
+
+      await tx.lichSuHoanTien.create({
+        data: {
+          MaGiaoDich: maGiaoDich,
+          SoTienHoan: input.SoTienHoan,
+          LyDo: input.LyDo,
+          TrangThai: TrangThaiHoanTien.DA_HOAN,
+          NgayHoanTien: new Date(),
+          KhaDung: true,
         },
-      },
+      });
+
+      if (!isDuplicatePayment) {
+        await bookingDomainService.finalizeBookingRefundApproved(tx, {
+          maPhieuDat: giaoDich.MaPhieuDat,
+          allowFromPaid: true,
+        });
+      }
+
+      return tx.giaoDich.findUniqueOrThrow({ where: { MaGiaoDich: maGiaoDich } });
     },
-  });
-
-  if (!giaoDich) {
-    throw new NotFoundError('Không tìm thấy giao dịch');
-  }
-
-  if (giaoDich.TrangThai !== TrangThaiGiaoDich.THANH_CONG) {
-    throw new BadRequestError('Giao dịch không ở trạng thái thành công');
-  }
-
-  if (giaoDich.PhieuDatVe.DaCheckIn) {
-    throw new BadRequestError('Vé đã check-in nên không thể hoàn tiền');
-  }
-
-  const transactionAmount = Number(giaoDich.SoTien);
-  if (input.SoTienHoan > transactionAmount) {
-    throw new BadRequestError('Số tiền hoàn vượt quá số tiền giao dịch');
-  }
-
-  const updated = await prisma.$transaction(async (tx) => {
-    // Both refund entry points claim this row before touching refund history.
-    await claimRefundTransaction(tx, maGiaoDich);
-    const pending = await tx.lichSuHoanTien.findFirst({
-      where: { MaGiaoDich: maGiaoDich, TrangThai: 'CHO_XU_LY', KhaDung: true },
-    });
-    if (pending) throw new BadRequestError('Vui lòng xử lý yêu cầu hoàn tiền đang chờ duyệt');
-
-    // 1. Create refund history
-    await tx.lichSuHoanTien.create({
-      data: {
-        MaGiaoDich: maGiaoDich,
-        SoTienHoan: input.SoTienHoan,
-        LyDo: input.LyDo,
-        TrangThai: TrangThaiHoanTien.DA_HOAN,
-        NgayHoanTien: new Date(),
-        KhaDung: true,
-      },
-    });
-
-    await cancelRefundedBooking(tx, giaoDich.MaPhieuDat);
-    return tx.giaoDich.findUniqueOrThrow({ where: { MaGiaoDich: maGiaoDich } });
-  });
-
-  return updated;
+    { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+  );
 };
+
+export const doiSoatGiaoDich = async (maGiaoDich: string, clientIp = '127.0.0.1') =>
+  reconcileTransaction(maGiaoDich, clientIp);

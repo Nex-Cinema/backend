@@ -54,7 +54,7 @@ export type AdminRefundApproveInput = z.infer<typeof adminRefundApproveSchema>;
 export const adminRefundRejectSchema = z.object({
   LyDoTuChoi: z.string({
     required_error: 'Lý do từ chối không được để trống',
-  }).min(1, 'Lý do từ chối không được để trống'),
+  }).trim().min(1, 'Lý do từ chối không được để trống').max(500, 'Lý do từ chối tối đa 500 ký tự'),
 });
 
 export type AdminRefundRejectInput = z.infer<typeof adminRefundRejectSchema>;

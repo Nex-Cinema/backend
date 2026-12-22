@@ -250,6 +250,27 @@ describe('Booking QR admission', () => {
     expect(response.body.message).toContain('Thanh toán chưa hoàn tất');
   });
 
+  it('rejects a booking in CHO_HOAN_TIEN status explicitly', async () => {
+    const booking = await createPaidBooking(
+      90,
+      TrangThaiPhieuDatVe.CHO_HOAN_TIEN,
+      TrangThaiGiaoDich.THANH_CONG,
+    );
+
+    const response = await request(app)
+      .post('/api/v1/admin/admission/check-in')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ QRPayload: `QR_${booking.MaPhieuDat}` });
+
+    expect(response.status).toBe(400);
+    expect(response.body.message).toBe('Vé đang chờ duyệt hoàn tiền');
+
+    const stored = await prisma.phieuDatVe.findUniqueOrThrow({
+      where: { MaPhieuDat: booking.MaPhieuDat },
+    });
+    expect(stored.DaCheckIn).toBe(false);
+  });
+
   it('rejects a second scan without changing the first check-in time', async () => {
     const booking = await createPaidBooking();
     const payload = { QRPayload: `QR_${booking.MaPhieuDat}` };
