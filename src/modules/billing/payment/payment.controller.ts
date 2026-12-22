@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import * as paymentService from './payment.service';
 import { sendSuccess } from '../../../utils/response';
 import { asyncHandler } from '../../../utils/asyncHandler';
+import { BadRequestError } from '../../../utils/errors';
 import { env } from '../../../config/env';
 import { verifyVNPaySignature } from '../../../utils/vnpay.util';
 
@@ -10,7 +11,12 @@ import { verifyVNPaySignature } from '../../../utils/vnpay.util';
  * Auth: Customer only
  */
 export const createPayosPayment = asyncHandler(async (req: Request, res: Response) => {
-  const { MaPhieuDat } = req.body as { MaPhieuDat: string };
+  const { MaPhieuDat } = req.body as { MaPhieuDat?: string };
+  
+  if (!MaPhieuDat) {
+    throw new BadRequestError('Mã phiếu đặt (MaPhieuDat) là bắt buộc trong request body.');
+  }
+
   const maTaiKhoan = req.user!.maTaiKhoan;
   const result = await paymentService.createPayosLink(MaPhieuDat, maTaiKhoan);
 
@@ -22,7 +28,12 @@ export const createPayosPayment = asyncHandler(async (req: Request, res: Respons
  * Auth: Customer only
  */
 export const getPayosStatus = asyncHandler(async (req: Request, res: Response) => {
-  const { maGiaoDich } = req.params as { maGiaoDich: string };
+  const { maGiaoDich } = req.params as { maGiaoDich?: string };
+
+  if (!maGiaoDich) {
+    throw new BadRequestError('Mã giao dịch (maGiaoDich) là bắt buộc trong URL path.');
+  }
+
   const maTaiKhoan = req.user!.maTaiKhoan;
   const result = await paymentService.checkPaymentStatus(maGiaoDich, maTaiKhoan);
 
@@ -48,7 +59,10 @@ export const payosWebhook = asyncHandler(async (req: Request, res: Response) => 
  * Auth: Customer only
  */
 export const createVnpayPayment = asyncHandler(async (req: Request, res: Response) => {
-  const { MaPhieuDat } = req.body as { MaPhieuDat: string };
+  const { MaPhieuDat } = req.body as { MaPhieuDat?: string };
+  if (!MaPhieuDat) {
+    throw new BadRequestError('Mã phiếu đặt (MaPhieuDat) là bắt buộc trong request body.');
+  }
 
   const forwardedIp = req.headers['x-forwarded-for'];
   const clientIp = (Array.isArray(forwardedIp) ? forwardedIp[0] : forwardedIp)
@@ -111,7 +125,11 @@ export const vnpayIpn = asyncHandler(async (req: Request, res: Response) => {
  * Auth: Customer only
  */
 export const getVnpayStatus = asyncHandler(async (req: Request, res: Response) => {
-  const { maGiaoDich } = req.params as { maGiaoDich: string };
+  const { maGiaoDich } = req.params as { maGiaoDich?: string };
+  if (!maGiaoDich) {
+    throw new BadRequestError('Mã giao dịch (maGiaoDich) là bắt buộc trong URL path.');
+  }
+
   const result = await paymentService.checkVnpayStatus(maGiaoDich, req.user!.maTaiKhoan);
   return sendSuccess(res, 'Lấy trạng thái thanh toán VNPay thành công', result);
 });

@@ -2,11 +2,6 @@ import { Router } from 'express';
 import * as paymentController from './payment.controller';
 import { authMiddleware } from '../../../middlewares/auth.middleware';
 import { requireRoles } from '../../../middlewares/role.middleware';
-import { validate } from '../../../middlewares/validate.middleware';
-import {
-  createPaymentLinkBodySchema,
-  paymentStatusParamSchema,
-} from './payment.validator';
 import { Role } from '@prisma/client';
 
 const router = Router();
@@ -20,7 +15,6 @@ router.post(
   '/payos/create',
   authMiddleware,
   requireRoles(Role.CUSTOMER),
-  validate(createPaymentLinkBodySchema, 'body'),
   paymentController.createPayosPayment,
 );
 
@@ -33,7 +27,6 @@ router.get(
   '/payos/:maGiaoDich/status',
   authMiddleware,
   requireRoles(Role.CUSTOMER),
-  validate(paymentStatusParamSchema, 'params'),
   paymentController.getPayosStatus,
 );
 
@@ -56,7 +49,6 @@ router.post(
   '/vnpay/create',
   authMiddleware,
   requireRoles(Role.CUSTOMER),
-  validate(createPaymentLinkBodySchema, 'body'),
   paymentController.createVnpayPayment,
 );
 
@@ -83,7 +75,6 @@ router.get(
   '/vnpay/:maGiaoDich/status',
   authMiddleware,
   requireRoles(Role.CUSTOMER),
-  validate(paymentStatusParamSchema, 'params'),
   paymentController.getVnpayStatus,
 );
 
