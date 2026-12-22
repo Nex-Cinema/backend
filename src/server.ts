@@ -2,7 +2,10 @@ import './config/env'; // Load and validate env vars first
 import app from './app';
 import { env } from './config/env';
 import prisma from './config/prisma';
-import { startReleaseExpiredSeatHoldsJob } from './jobs/releaseExpiredSeatHolds.job';
+import {
+  startReleaseExpiredSeatHoldsJob,
+  stopReleaseExpiredSeatHoldsJob,
+} from './jobs/releaseExpiredSeatHolds.job';
 import { ensureDemoBookingData } from './modules/booking';
 import type { Server } from 'http';
 
@@ -25,6 +28,7 @@ const listenForRequests = (): Promise<Server> =>
 // ========================
 const gracefulShutdown = async (signal: string): Promise<void> => {
   console.log(`\n🛑 Nhận tín hiệu ${signal}. Đang tắt máy chủ...`);
+  await stopReleaseExpiredSeatHoldsJob();
 
   try {
     await prisma.$disconnect();
