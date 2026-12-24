@@ -7,6 +7,7 @@ import {
 } from '@prisma/client';
 import app from '../../src/app';
 import prisma from '../../src/config/prisma';
+import { toCinemaWallClockDate } from '../../src/utils/showtimeDateTime';
 import { runReleaseExpiredSeatHolds } from '../../src/jobs/releaseExpiredSeatHolds.job';
 import { bookingDomainService } from '../../src/modules/booking';
 import {
@@ -98,7 +99,7 @@ describe('Booking concurrency, idempotency, domain contract & BAO_TRI integratio
     const loaiNgay = await prisma.loaiNgay.create({ data: { TenLoaiNgay: 'Weekday', PhuThu: 5000 } });
     const loaiGhe = await prisma.loaiGhe.create({ data: { TenLoaiGhe: 'Standard', PhuThu: 5000 } });
 
-    const startAt = new Date(Date.now() + startOffsetMinutes * 60 * 1000);
+    const startAt = toCinemaWallClockDate(new Date(Date.now() + startOffsetMinutes * 60 * 1000));
     const showtime = await prisma.suatChieu.create({
       data: {
         MaPhim: movie.MaPhim,

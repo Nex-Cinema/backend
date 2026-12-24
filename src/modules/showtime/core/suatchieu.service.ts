@@ -15,12 +15,13 @@ import {
   UpdateSuatChieuInput,
 } from './suatchieu.validator';
 import { BadRequestError, NotFoundError } from '../../../utils/errors';
-import { combineShowtimeDateTime } from '../../../utils/showtimeDateTime';
+import { combineShowtimeDateTime, formatCinemaDateTime } from '../../../utils/showtimeDateTime';
 import { calculateSeatPrice, formatSeatLabel } from '../../../utils/seatPricing';
 import { emitSeatStatusChanged } from '../../../realtime';
+import { operationalSettings } from '../../operational-settings';
 
 /**
- * Helper to combine NgayChieu (Date part) and GioChieu (Time part) in UTC
+ * Helper to combine NgayChieu (Date part) and GioChieu (Time part) in Vietnam cinema time (UTC+7)
  */
 export const getCombinedDateTime = combineShowtimeDateTime;
 
@@ -45,7 +46,7 @@ export const checkConflict = async (
 
     if (newStart < escEnd && newEnd > escStart) {
       throw new BadRequestError(
-        `Thời gian chiếu bị trùng lịch với suất chiếu khác trong phòng này (phim đang chiếu: ${esc.Phim.TenPhim} từ ${escStart.toISOString()} đến ${escEnd.toISOString()})`,
+        `Thời gian chiếu bị trùng lịch với suất chiếu khác trong phòng này (phim đang chiếu: ${esc.Phim.TenPhim} từ ${formatCinemaDateTime(escStart)} đến ${formatCinemaDateTime(escEnd)})`,
       );
     }
   }
@@ -495,11 +496,13 @@ export const getSeatMap = async (maSuatChieu: string) => {
     throw new NotFoundError(`Không tìm thấy suất chiếu với mã: ${maSuatChieu}`);
   }
 
+  const settings = await operationalSettings.get();
   const basePrice = Number(sc.GiaVeGoc);
   const roomSurcharge = Number(sc.PhongChieu.LoaiPhong.PhuThu);
   const daySurcharge = Number(sc.LoaiNgay.PhuThu);
 
   return {
+    ThoiGianGiuGhePhut: settings.ThoiGianGiuGhePhut,
     SuatChieu: {
       MaSuatChieu: sc.MaSuatChieu,
       NgayChieu: sc.NgayChieu,

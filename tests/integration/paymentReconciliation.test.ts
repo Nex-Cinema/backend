@@ -8,6 +8,7 @@ import {
 } from '@prisma/client';
 import app from '../../src/app';
 import prisma from '../../src/config/prisma';
+import { toCinemaWallClockDate } from '../../src/utils/showtimeDateTime';
 import { env } from '../../src/config/env';
 import { payOS } from '../../src/utils/payos.util';
 import {
@@ -198,7 +199,7 @@ describe('PR P3 VNPay return URL, querydr sync & Admin reconciliation (real MySQ
     });
     const dayType = await prisma.loaiNgay.create({ data: { TenLoaiNgay: 'Weekday PR', PhuThu: 0 } });
     const seatType = await prisma.loaiGhe.create({ data: { TenLoaiGhe: 'Normal PR', PhuThu: 0 } });
-    const showtimeStart = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    const showtimeStart = toCinemaWallClockDate(new Date(Date.now() + 2 * 60 * 60 * 1000));
     const showtime = await prisma.suatChieu.create({
       data: {
         MaPhim: movie.MaPhim,

@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { toCinemaWallClockDate } from '../../src/utils/showtimeDateTime';
 
 const mockTx = {
   $queryRaw: jest.fn(),
@@ -362,7 +363,7 @@ describe('PR B3 unit tests: BookingDomainService, paid refund transition, and ad
             GheSuatChieu: {
               SuatChieu: {
                 NgayChieu: new Date('2026-12-22T00:00:00.000Z'),
-                GioChieu: new Date('1970-01-01T10:45:00.000Z'),
+                GioChieu: new Date('1970-01-01T17:45:00.000Z'),
               },
             },
           },
@@ -378,7 +379,7 @@ describe('PR B3 unit tests: BookingDomainService, paid refund transition, and ad
     });
 
     it('transitions DA_THANH_TOAN -> CHO_HOAN_TIEN when huyPhieuDatVe is called for paid booking', async () => {
-      const futureStart = new Date(Date.now() + 3 * 60 * 60 * 1000);
+      const futureStart = toCinemaWallClockDate(new Date(Date.now() + 3 * 60 * 60 * 1000));
       mockFindCustomerByAccountId.mockResolvedValue({ MaKhachHang: 'cust-1' });
       mockPrisma.phieuDatVe.findFirst.mockResolvedValue({
         MaPhieuDat: 'booking-paid',

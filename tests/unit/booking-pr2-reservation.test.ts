@@ -1,4 +1,5 @@
 import { Prisma, TrangThaiGheSuatChieu } from '@prisma/client';
+import { toCinemaWallClockDate } from '../../src/utils/showtimeDateTime';
 
 const mockTx = {
   $queryRaw: jest.fn(),
@@ -123,7 +124,7 @@ const makeRowSeats = (
 
 describe('PR B2 unit tests: validators, Seat Gap Rule, idempotency, and cancellation sync', () => {
   const now = new Date('2026-12-22T10:00:00.000Z');
-  const futureShowtime = new Date(Date.now() + 3 * 60 * 60 * 1000);
+  const futureShowtime = toCinemaWallClockDate(new Date(Date.now() + 3 * 60 * 60 * 1000));
 
   beforeEach(() => {
     mockIsProduction.mockReturnValue(false);

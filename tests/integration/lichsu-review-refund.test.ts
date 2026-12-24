@@ -1,6 +1,7 @@
 import request from 'supertest';
 import app from '../../src/app';
 import prisma from '../../src/config/prisma';
+import { toCinemaWallClockDate } from '../../src/utils/showtimeDateTime';
 import { GioiHanTuoi, Role } from '@prisma/client';
 import {
   cleanupTestData,
@@ -451,7 +452,7 @@ describe('💳 Customer History, Reviews, and Refund Requests Integration Tests'
 
     it('12. Customer cannot request refund after showtime started', async () => {
       // Update showtime to start in the past
-      const pastDate = new Date(Date.now() - 10 * 60 * 1000); // 10 mins ago
+      const pastDate = toCinemaWallClockDate(new Date(Date.now() - 10 * 60 * 1000)); // 10 mins ago
       await prisma.suatChieu.update({
         where: { MaSuatChieu: showtime.MaSuatChieu },
         data: {
