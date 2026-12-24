@@ -1,4 +1,5 @@
 import { Prisma, Role } from '@prisma/client';
+import { emitSeatStatusChanged as emitRealtimeSeatStatusChanged } from '../../realtime';
 import { REFUND_CUTOFF_MINUTES } from '../../shared/booking.constants';
 import { milliseconds } from '../../shared/time';
 import { BadRequestError, NotFoundError } from '../../utils/errors';
@@ -15,13 +16,15 @@ const sortUniqueIds = (ids: string[]): string[] =>
   Array.from(new Set(ids)).sort();
 
 /**
- * Post-commit seat status change hook (no-op placeholder for future WebSocket seat map broadcast).
+ * Post-commit seat status change hook that broadcasts committed seat changes via Socket.IO.
  * Must only be invoked after the enclosing database transaction has committed.
  */
 export const emitSeatStatusChanged = (
-  _maSuatChieu: string,
-  _seatIds: string[],
-): void => undefined;
+  maSuatChieu: string,
+  seatIds: string[],
+): void => {
+  emitRealtimeSeatStatusChanged(maSuatChieu, seatIds);
+};
 
 const findBookingWithSeatsForDomainTx = async (
   tx: Prisma.TransactionClient,

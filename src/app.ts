@@ -15,11 +15,16 @@ const app = express();
 // ========================
 app.use(helmet());
 
+const allowedOrigins = process.env.ALLOWED_ORIGINS
+  ?.split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
 app.use(
   cors({
-    origin: env.isDevelopment() ? '*' : process.env.ALLOWED_ORIGINS?.split(','),
+    origin: env.isDevelopment() ? true : allowedOrigins,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
     credentials: true,
   }),
 );

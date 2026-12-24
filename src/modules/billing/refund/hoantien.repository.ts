@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import prisma from '../../../config/prisma';
 import { BadRequestError, NotFoundError } from '../../../utils/errors';
 import { bookingDomainService } from '../../booking';
+import { emitSeatStatusChangedByBooking } from '../../../realtime';
 import {
   claimRefundTransaction,
   hasOtherSuccessfulTransactionTx,
@@ -353,7 +354,7 @@ export const findRefundRequestByIdAdmin = async (maHoanTien: string) => {
  * - Double payment (another `THANH_CONG` tx exists): claims duplicate tx & marks DA_HOAN; preserves valid ticket.
  */
 export const approveRefundRequest = async (maHoanTien: string) => {
-  return prisma.$transaction(
+  const { record, maPhieuDatToBroadcast } = await prisma.$transaction(
     async (tx) => {
       const stub = await tx.lichSuHoanTien.findFirst({
         where: { MaHoanTien: maHoanTien, KhaDung: true },
@@ -410,10 +411,20 @@ export const approveRefundRequest = async (maHoanTien: string) => {
         });
       }
 
-      return tx.lichSuHoanTien.findUniqueOrThrow({ where: { MaHoanTien: maHoanTien } });
+      const updatedRecord = await tx.lichSuHoanTien.findUniqueOrThrow({ where: { MaHoanTien: maHoanTien } });
+      return {
+        record: updatedRecord,
+        maPhieuDatToBroadcast: !isDuplicatePayment ? refund.GiaoDich.MaPhieuDat : null,
+      };
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
   );
+
+  if (maPhieuDatToBroadcast) {
+    void emitSeatStatusChangedByBooking(maPhieuDatToBroadcast);
+  }
+
+  return record;
 };
 
 /**

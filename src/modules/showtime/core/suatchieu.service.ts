@@ -17,6 +17,7 @@ import {
 import { BadRequestError, NotFoundError } from '../../../utils/errors';
 import { combineShowtimeDateTime } from '../../../utils/showtimeDateTime';
 import { calculateSeatPrice, formatSeatLabel } from '../../../utils/seatPricing';
+import { emitSeatStatusChanged } from '../../../realtime';
 
 /**
  * Helper to combine NgayChieu (Date part) and GioChieu (Time part) in UTC
@@ -640,6 +641,8 @@ export const toggleSeatMaintenanceService = async (
       select: { MaGheSuatChieu: true, TrangThai: true },
     });
   });
+
+  emitSeatStatusChanged(maSuatChieu, sortedSeatIds);
 
   return {
     MaSuatChieu: maSuatChieu,

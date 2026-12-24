@@ -5,6 +5,7 @@ import { env } from '../../../config/env';
 import { BadRequestError, NotFoundError } from '../../../utils/errors';
 import { identityQueries } from '../../identity';
 import { bookingDomainService, type IBookingDomainService } from '../../booking';
+import { emitSeatStatusChangedByBooking } from '../../../realtime';
 import { assertPaymentGatewayAvailable } from '../gateway/paymentGateway.service';
 import {
   formatVNPayDateGmt7,
@@ -55,7 +56,7 @@ export const processPaymentConfirmation = async (
   const domainService = params.bookingDomainService ?? bookingDomainService;
   const now = params.now ?? new Date();
 
-  return prisma.$transaction(
+  const result: ProcessPaymentConfirmationResult = await prisma.$transaction(
     async (tx) => {
       const stub = await tx.giaoDich.findUnique({
         where: { MaGiaoDich: params.maGiaoDich },
@@ -206,6 +207,12 @@ export const processPaymentConfirmation = async (
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
   );
+
+  if (!result.alreadyProcessed && (result.outcome === 'CONFIRMED' || result.outcome === 'FAILED')) {
+    void emitSeatStatusChangedByBooking(result.maPhieuDat);
+  }
+
+  return result;
 };
 
 const cancelStalePayosLinks = async (orderCodes: number[]): Promise<void> => {
