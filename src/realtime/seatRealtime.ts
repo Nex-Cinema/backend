@@ -37,7 +37,49 @@ const normalizeShowtimeId = (value: unknown): string | null => {
 const getJoinedShowtimeRooms = (socket: Socket): string[] =>
   Array.from(socket.rooms).filter((room) => room.startsWith(SHOWTIME_ROOM_PREFIX));
 
-const handleJoinShowtime = (socket: Socket, rawShowtimeId: unknown, ack?: AckFn): void => {
+const SEAT_REALTIME_SELECT = {
+  MaGheSuatChieu: true,
+  TrangThai: true,
+  ThoiGianGiuGhe: true,
+  KhaDung: true,
+  Ghe: {
+    select: {
+      KhaDung: true,
+      LoaiGhe: { select: { KhaDung: true } },
+    },
+  },
+} as const;
+
+interface RealtimeSeatRow {
+  MaGheSuatChieu: string;
+  TrangThai: string;
+  ThoiGianGiuGhe: Date | null;
+  KhaDung?: boolean;
+  Ghe?: {
+    KhaDung?: boolean;
+    LoaiGhe?: { KhaDung?: boolean };
+  };
+}
+
+const toSeatStatusDelta = (row: RealtimeSeatRow): SeatStatusDelta => {
+  const isLocked =
+    row.TrangThai === 'BAO_TRI'
+    || row.KhaDung === false
+    || row.Ghe?.KhaDung === false
+    || row.Ghe?.LoaiGhe?.KhaDung === false;
+
+  return {
+    MaGheSuatChieu: row.MaGheSuatChieu,
+    TrangThai: isLocked ? 'BAO_TRI' : row.TrangThai,
+    ThoiGianGiuGhe: isLocked ? null : row.ThoiGianGiuGhe,
+  };
+};
+
+const handleJoinShowtime = async (
+  socket: Socket,
+  rawShowtimeId: unknown,
+  ack?: AckFn,
+): Promise<void> => {
   const showtimeId = normalizeShowtimeId(rawShowtimeId);
   if (!showtimeId) {
     ack?.({ ok: false, error: 'Mã suất chiếu không hợp lệ.' });
@@ -51,11 +93,11 @@ const handleJoinShowtime = (socket: Socket, rawShowtimeId: unknown, ack?: AckFn)
     // Rời room cũ nhất để tránh 1 socket tích lũy vô hạn room khi đổi suất liên tục
     const oldestRoom = currentRooms[0];
     if (oldestRoom) {
-      void socket.leave(oldestRoom);
+      await socket.leave(oldestRoom);
     }
   }
 
-  void socket.join(targetRoom);
+  await socket.join(targetRoom);
   ack?.({ ok: true, room: targetRoom });
 };
 
@@ -79,9 +121,12 @@ export const initSeatRealtime = (httpServer: HttpServer): SocketIOServer => {
     return ioInstance;
   }
 
-  const corsOrigins = env.isDevelopment()
-    ? '*'
-    : process.env.ALLOWED_ORIGINS?.split(',').map((origin) => origin.trim()).filter(Boolean);
+  const allowedOrigins = process.env.ALLOWED_ORIGINS
+    ?.split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  const corsOrigins = env.isDevelopment() ? true : allowedOrigins;
 
   const io = new SocketIOServer(httpServer, {
     cors: {
@@ -93,7 +138,7 @@ export const initSeatRealtime = (httpServer: HttpServer): SocketIOServer => {
 
   io.on('connection', (socket) => {
     socket.on('showtime:join', (maSuatChieu: unknown, ack?: AckFn) => {
-      handleJoinShowtime(socket, maSuatChieu, ack);
+      void handleJoinShowtime(socket, maSuatChieu, ack);
     });
 
     socket.on('showtime:leave', (maSuatChieu: unknown, ack?: AckFn) => {
@@ -145,24 +190,20 @@ export const emitSeatStatusChanged = (
 
   void (async () => {
     try {
-      const seats = await prisma.gheSuatChieu.findMany({
+      const rows = await prisma.gheSuatChieu.findMany({
         where: {
           MaSuatChieu: maSuatChieu,
           MaGheSuatChieu: { in: uniqueSeatIds },
         },
-        select: {
-          MaGheSuatChieu: true,
-          TrangThai: true,
-          ThoiGianGiuGhe: true,
-        },
+        select: SEAT_REALTIME_SELECT,
       });
 
-      if (seats.length === 0 || !ioInstance) return;
+      if (rows.length === 0 || !ioInstance) return;
 
       const payload: SeatUpdatedPayload = {
         MaSuatChieu: maSuatChieu,
         serverTime: new Date().toISOString(),
-        seats,
+        seats: rows.map(toSeatStatusDelta),
       };
       ioInstance.to(roomName).emit('seat:updated', payload);
     } catch (error) {
@@ -175,7 +216,7 @@ export const emitSeatStatusChanged = (
  * Tra cứu các ghế thuộc một phiếu đặt vé (sau khi transaction đã commit) để phát realtime.
  */
 export const emitSeatStatusChangedByBooking = async (maPhieuDat: string): Promise<void> => {
-  if (!ioInstance || !maPhieuDat) {
+  if (!ioInstance || !maPhieuDat || ioInstance.engine.clientsCount === 0) {
     return;
   }
 
@@ -210,7 +251,7 @@ export const emitSeatStatusChangedByBooking = async (maPhieuDat: string): Promis
  * Dùng cho luồng nhả ghế hết hạn toàn cục.
  */
 export const emitSeatStatusChangedByIds = async (seatIds: string[]): Promise<void> => {
-  if (!ioInstance || seatIds.length === 0) {
+  if (!ioInstance || seatIds.length === 0 || ioInstance.engine.clientsCount === 0) {
     return;
   }
 
@@ -219,21 +260,15 @@ export const emitSeatStatusChangedByIds = async (seatIds: string[]): Promise<voi
     const rows = await prisma.gheSuatChieu.findMany({
       where: { MaGheSuatChieu: { in: uniqueSeatIds } },
       select: {
-        MaGheSuatChieu: true,
+        ...SEAT_REALTIME_SELECT,
         MaSuatChieu: true,
-        TrangThai: true,
-        ThoiGianGiuGhe: true,
       },
     });
 
     const grouped = new Map<string, SeatStatusDelta[]>();
     for (const row of rows) {
       const list = grouped.get(row.MaSuatChieu) ?? [];
-      list.push({
-        MaGheSuatChieu: row.MaGheSuatChieu,
-        TrangThai: row.TrangThai,
-        ThoiGianGiuGhe: row.ThoiGianGiuGhe,
-      });
+      list.push(toSeatStatusDelta(row));
       grouped.set(row.MaSuatChieu, list);
     }
 

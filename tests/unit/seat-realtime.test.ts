@@ -67,6 +67,13 @@ describe('seatRealtime service', () => {
         MaGheSuatChieu: true,
         TrangThai: true,
         ThoiGianGiuGhe: true,
+        KhaDung: true,
+        Ghe: {
+          select: {
+            KhaDung: true,
+            LoaiGhe: { select: { KhaDung: true } },
+          },
+        },
       },
     });
     expect(emitSpy).toHaveBeenCalledWith(
@@ -90,6 +97,7 @@ describe('seatRealtime service', () => {
     const roomName = getShowtimeRoomName('showtime-9');
 
     io.sockets.adapter.rooms.set(roomName, new Set(['socket-9']));
+    Object.defineProperty(io.engine, 'clientsCount', { value: 1, configurable: true });
     const emitSpy = jest.fn();
     jest.spyOn(io, 'to').mockReturnValue({ emit: emitSpy } as any);
 
@@ -129,6 +137,7 @@ describe('seatRealtime service', () => {
     const roomName = getShowtimeRoomName('showtime-exp');
 
     io.sockets.adapter.rooms.set(roomName, new Set(['socket-exp']));
+    Object.defineProperty(io.engine, 'clientsCount', { value: 1, configurable: true });
     const emitSpy = jest.fn();
     jest.spyOn(io, 'to').mockReturnValue({ emit: emitSpy } as any);
 
@@ -147,5 +156,71 @@ describe('seatRealtime service', () => {
         seats: [{ MaGheSuatChieu: 'seat-e1', TrangThai: 'TRONG', ThoiGianGiuGhe: null }],
       }),
     );
+  });
+
+  it('normalizes locked seats (KhaDung=false) to BAO_TRI with null expiry', async () => {
+    const httpServer = http.createServer();
+    const io = initSeatRealtime(httpServer);
+    const roomName = getShowtimeRoomName('showtime-lock');
+
+    io.sockets.adapter.rooms.set(roomName, new Set(['socket-lock']));
+    Object.defineProperty(io.engine, 'clientsCount', { value: 1, configurable: true });
+    const emitSpy = jest.fn();
+    jest.spyOn(io, 'to').mockReturnValue({ emit: emitSpy } as any);
+
+    jest.spyOn(prisma.gheSuatChieu, 'findMany').mockResolvedValue([
+      {
+        MaGheSuatChieu: 'seat-l1',
+        MaSuatChieu: 'showtime-lock',
+        TrangThai: 'TRONG',
+        ThoiGianGiuGhe: new Date('2026-12-24T10:10:00.000Z'),
+        KhaDung: false,
+        Ghe: { KhaDung: true, LoaiGhe: { KhaDung: true } },
+      } as any,
+      {
+        MaGheSuatChieu: 'seat-l2',
+        MaSuatChieu: 'showtime-lock',
+        TrangThai: 'TRONG',
+        ThoiGianGiuGhe: null,
+        KhaDung: true,
+        Ghe: { KhaDung: false, LoaiGhe: { KhaDung: true } },
+      } as any,
+      {
+        MaGheSuatChieu: 'seat-l3',
+        MaSuatChieu: 'showtime-lock',
+        TrangThai: 'TRONG',
+        ThoiGianGiuGhe: null,
+        KhaDung: true,
+        Ghe: { KhaDung: true, LoaiGhe: { KhaDung: false } },
+      } as any,
+    ]);
+
+    await emitSeatStatusChangedByIds(['seat-l1', 'seat-l2', 'seat-l3']);
+
+    expect(emitSpy).toHaveBeenCalledWith(
+      'seat:updated',
+      expect.objectContaining({
+        MaSuatChieu: 'showtime-lock',
+        seats: [
+          { MaGheSuatChieu: 'seat-l1', TrangThai: 'BAO_TRI', ThoiGianGiuGhe: null },
+          { MaGheSuatChieu: 'seat-l2', TrangThai: 'BAO_TRI', ThoiGianGiuGhe: null },
+          { MaGheSuatChieu: 'seat-l3', TrangThai: 'BAO_TRI', ThoiGianGiuGhe: null },
+        ],
+      }),
+    );
+  });
+
+  it('skips DB queries in emitSeatStatusChangedByBooking/Ids when no clients are connected', async () => {
+    const httpServer = http.createServer();
+    initSeatRealtime(httpServer);
+
+    const chiTietSpy = jest.spyOn(prisma.chiTietDatVe, 'findMany');
+    const gheSpy = jest.spyOn(prisma.gheSuatChieu, 'findMany');
+
+    await emitSeatStatusChangedByBooking('booking-empty');
+    await emitSeatStatusChangedByIds(['seat-empty']);
+
+    expect(chiTietSpy).not.toHaveBeenCalled();
+    expect(gheSpy).not.toHaveBeenCalled();
   });
 });
