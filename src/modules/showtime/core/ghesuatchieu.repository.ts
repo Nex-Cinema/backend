@@ -1,5 +1,6 @@
 import prisma from '../../../config/prisma';
 import { Prisma } from '@prisma/client';
+import { emitSeatStatusChangedByIds } from '../../../realtime';
 import { BadRequestError } from '../../../utils/errors';
 
 type TxOrPrisma = Prisma.TransactionClient | typeof prisma;
@@ -186,12 +187,12 @@ const releaseExpiredSeatRowsTx = async (
   now: Date,
   lockedSeatIds: string[],
   maSuatChieu?: string,
-): Promise<{ count: number }> => {
+): Promise<{ count: number; lockedSeatIds: string[] }> => {
   if (lockedSeatIds.length === 0) {
-    return { count: 0 };
+    return { count: 0, lockedSeatIds: [] };
   }
 
-  return tx.gheSuatChieu.updateMany({
+  const updated = await tx.gheSuatChieu.updateMany({
     where: {
       MaGheSuatChieu: { in: lockedSeatIds },
       ...(maSuatChieu && { MaSuatChieu: maSuatChieu }),
@@ -204,20 +205,22 @@ const releaseExpiredSeatRowsTx = async (
       MaTaiKhoanGiu: null,
     },
   });
+
+  return { count: updated.count, lockedSeatIds };
 };
 
 const runReleaseExpiredHoldsTx = async (
   tx: Prisma.TransactionClient,
   now: Date,
   maSuatChieu?: string,
-): Promise<{ count: number }> => {
+): Promise<{ count: number; lockedSeatIds: string[] }> => {
   const { candidateBookingIds, candidateSeatIds } = await findExpiryCandidates(
     tx,
     now,
     maSuatChieu,
   );
   if (candidateBookingIds.length === 0 && candidateSeatIds.length === 0) {
-    return { count: 0 };
+    return { count: 0, lockedSeatIds: [] };
   }
 
   const lockedBookingIds = await lockBookingsAndTransactionsForUpdate(
@@ -226,7 +229,7 @@ const runReleaseExpiredHoldsTx = async (
   );
   const lockedSeatIds = await lockSeatsForUpdate(tx, candidateSeatIds, maSuatChieu);
   if (lockedBookingIds.length === 0 && lockedSeatIds.length === 0) {
-    return { count: 0 };
+    return { count: 0, lockedSeatIds: [] };
   }
 
   await expirePendingBookingsTx(tx, now, lockedBookingIds, lockedSeatIds);
@@ -243,12 +246,17 @@ export const releaseExpiredHolds = async (
   tx?: TxOrPrisma,
 ): Promise<{ count: number }> => {
   if (tx && tx !== prisma) {
-    return runReleaseExpiredHoldsTx(tx as Prisma.TransactionClient, now, maSuatChieu);
+    const res = await runReleaseExpiredHoldsTx(tx as Prisma.TransactionClient, now, maSuatChieu);
+    return { count: res.count };
   }
 
-  return prisma.$transaction((innerTx) =>
+  const res = await prisma.$transaction((innerTx) =>
     runReleaseExpiredHoldsTx(innerTx, now, maSuatChieu),
   );
+  if (res.count > 0 && res.lockedSeatIds?.length) {
+    void emitSeatStatusChangedByIds(res.lockedSeatIds);
+  }
+  return { count: res.count };
 };
 
 /**

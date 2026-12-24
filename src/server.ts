@@ -1,3 +1,4 @@
+import http, { type Server } from 'http';
 import './config/env'; // Load and validate env vars first
 import app from './app';
 import { env } from './config/env';
@@ -7,7 +8,7 @@ import {
   stopReleaseExpiredSeatHoldsJob,
 } from './jobs/releaseExpiredSeatHolds.job';
 import { ensureDemoBookingData } from './modules/booking';
-import type { Server } from 'http';
+import { closeSeatRealtime, initSeatRealtime } from './realtime';
 
 const PORT = env.PORT;
 let activeServer: Server | undefined;
@@ -24,11 +25,13 @@ const closeHttpServer = (server?: Server): Promise<void> => {
 
 const listenForRequests = (): Promise<Server> =>
   new Promise((resolve, reject) => {
-    const server = app.listen(PORT);
+    const server = http.createServer(app);
+    initSeatRealtime(server);
+
     const handleError = (error: Error): void => reject(error);
 
     server.once('error', handleError);
-    server.once('listening', () => {
+    server.listen(PORT, () => {
       server.off('error', handleError);
       resolve(server);
     });
@@ -45,6 +48,7 @@ const gracefulShutdown = async (signal: string): Promise<void> => {
   console.log(`\n🛑 Nhận tín hiệu ${signal}. Đang tắt máy chủ...`);
 
   try {
+    await closeSeatRealtime();
     await closeHttpServer(activeServer);
     activeServer = undefined;
     await stopReleaseExpiredSeatHoldsJob();
