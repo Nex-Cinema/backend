@@ -2,6 +2,7 @@ import {
   CINEMA_TIMEZONE_OFFSET_HOURS,
   CINEMA_TIMEZONE_OFFSET_MS,
   combineShowtimeDateTime,
+  formatCinemaDateTime,
   toCinemaWallClockDate,
 } from '../../src/utils/showtimeDateTime';
 
@@ -30,5 +31,10 @@ describe('showtimeDateTime (Vietnam cinema UTC+7 convention)', () => {
 
     expect(wallClock.toISOString()).toBe('2026-12-25T01:15:30.000Z');
     expect(combineShowtimeDateTime(wallClock, wallClock).toISOString()).toBe(instant.toISOString());
+  });
+
+  it('formats UTC instants as Vietnam cinema wall-clock time for messages', () => {
+    expect(formatCinemaDateTime(new Date('2026-12-24T12:00:00.000Z'))).toBe('19:00 24/12/2026');
+    expect(formatCinemaDateTime(new Date('2026-12-24T17:30:00.000Z'))).toBe('00:30 25/12/2026');
   });
 });

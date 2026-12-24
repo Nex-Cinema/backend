@@ -27,3 +27,19 @@ export const combineShowtimeDateTime = (dateValue: Date, timeValue: Date): Date 
  */
 export const toCinemaWallClockDate = (instant: Date): Date =>
   new Date(instant.getTime() + CINEMA_TIMEZONE_OFFSET_MS);
+
+const pad2 = (value: number): string => String(value).padStart(2, '0');
+
+/**
+ * Formats a UTC instant as Vietnam cinema wall-clock time (`HH:mm DD/MM/YYYY`)
+ * for user-facing error messages.
+ */
+export const formatCinemaDateTime = (instant: Date): string => {
+  const wallClock = toCinemaWallClockDate(instant);
+  const hh = pad2(wallClock.getUTCHours());
+  const mm = pad2(wallClock.getUTCMinutes());
+  const dd = pad2(wallClock.getUTCDate());
+  const mo = pad2(wallClock.getUTCMonth() + 1);
+  const yyyy = wallClock.getUTCFullYear();
+  return `${hh}:${mm} ${dd}/${mo}/${yyyy}`;
+};
