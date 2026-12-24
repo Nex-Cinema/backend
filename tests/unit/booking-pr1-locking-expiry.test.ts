@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { toCinemaWallClockDate } from '../../src/utils/showtimeDateTime';
 
 const mockTx = {
   $queryRaw: jest.fn(),
@@ -237,7 +238,7 @@ describe('PR B1 unit tests: locking, expiry cleanup, job guard, and counterSale'
 
   describe('createCounterSale', () => {
     it('uses releaseExpiredHolds, locks seats, computes total from GheSuatChieu.GiaVe, and saves HetHanLuc for PAYOS', async () => {
-      const futureDate = new Date(Date.now() + 2 * 60 * 60 * 1000);
+      const futureDate = toCinemaWallClockDate(new Date(Date.now() + 2 * 60 * 60 * 1000));
       mockPrisma.suatChieu.findFirst.mockResolvedValue({
         MaSuatChieu: 'showtime-1',
         NgayChieu: futureDate,
@@ -313,7 +314,7 @@ describe('PR B1 unit tests: locking, expiry cleanup, job guard, and counterSale'
     });
 
     it('keeps HetHanLuc null and generates QRPayload for TIEN_MAT counter sales', async () => {
-      const futureDate = new Date(Date.now() + 2 * 60 * 60 * 1000);
+      const futureDate = toCinemaWallClockDate(new Date(Date.now() + 2 * 60 * 60 * 1000));
       mockPrisma.suatChieu.findFirst.mockResolvedValue({
         MaSuatChieu: 'showtime-1',
         NgayChieu: futureDate,

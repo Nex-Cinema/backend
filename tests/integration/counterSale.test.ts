@@ -1,6 +1,7 @@
 import request from 'supertest';
 import app from '../../src/app';
 import prisma from '../../src/config/prisma';
+import { toCinemaWallClockDate } from '../../src/utils/showtimeDateTime';
 import { runReleaseExpiredSeatHolds } from '../../src/jobs/releaseExpiredSeatHolds.job';
 import { payOS } from '../../src/utils/payos.util';
 import { cleanupTestData, createTestAdmin, createTestCustomer, loginAndGetToken } from '../helpers';
@@ -41,7 +42,7 @@ describe('Admin counter sale', () => {
     const room = await prisma.phongChieu.create({ data: { TenPhong: 'Counter 01', MaLoaiPhong: roomType.MaLoaiPhong, MaSoDo: seatMap.MaSoDo } });
     const dayType = await prisma.loaiNgay.create({ data: { TenLoaiNgay: 'Counter Day', PhuThu: 5000 } });
     const seatType = await prisma.loaiGhe.create({ data: { TenLoaiGhe: 'Counter Seat', PhuThu: 5000 } });
-    const showtimeStart = new Date(Date.now() + 60 * 60 * 1000);
+    const showtimeStart = toCinemaWallClockDate(new Date(Date.now() + 60 * 60 * 1000));
     const showtime = await prisma.suatChieu.create({
       data: { MaPhim: movie.MaPhim, MaPhong: room.MaPhong, MaLoaiNgay: dayType.MaLoaiNgay, NgayChieu: showtimeStart, GioChieu: showtimeStart, GiaVeGoc: 50000 },
     });

@@ -1,6 +1,7 @@
 import request from 'supertest';
 import app from '../../src/app';
 import prisma from '../../src/config/prisma';
+import { toCinemaWallClockDate } from '../../src/utils/showtimeDateTime';
 import { GioiHanTuoi, Role, TrangThaiGheSuatChieu } from '@prisma/client';
 import {
   cleanupTestData,
@@ -892,7 +893,7 @@ describe('🎟️ Seat Map and Hold Integration Tests', () => {
       const bookingId = payRes.body.data.MaPhieuDat;
 
       // Update showtime to start in the past
-      const pastDate = new Date(Date.now() - 30 * 60 * 1000); // 30 mins ago
+      const pastDate = toCinemaWallClockDate(new Date(Date.now() - 30 * 60 * 1000)); // 30 mins ago
       await prisma.suatChieu.update({
         where: { MaSuatChieu: showtime.MaSuatChieu },
         data: {

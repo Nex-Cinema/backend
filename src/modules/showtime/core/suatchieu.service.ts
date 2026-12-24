@@ -18,6 +18,7 @@ import { BadRequestError, NotFoundError } from '../../../utils/errors';
 import { combineShowtimeDateTime } from '../../../utils/showtimeDateTime';
 import { calculateSeatPrice, formatSeatLabel } from '../../../utils/seatPricing';
 import { emitSeatStatusChanged } from '../../../realtime';
+import { operationalSettings } from '../../operational-settings';
 
 /**
  * Helper to combine NgayChieu (Date part) and GioChieu (Time part) in UTC
@@ -495,11 +496,13 @@ export const getSeatMap = async (maSuatChieu: string) => {
     throw new NotFoundError(`Không tìm thấy suất chiếu với mã: ${maSuatChieu}`);
   }
 
+  const settings = await operationalSettings.get();
   const basePrice = Number(sc.GiaVeGoc);
   const roomSurcharge = Number(sc.PhongChieu.LoaiPhong.PhuThu);
   const daySurcharge = Number(sc.LoaiNgay.PhuThu);
 
   return {
+    ThoiGianGiuGhePhut: settings.ThoiGianGiuGhePhut,
     SuatChieu: {
       MaSuatChieu: sc.MaSuatChieu,
       NgayChieu: sc.NgayChieu,

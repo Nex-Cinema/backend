@@ -48,6 +48,8 @@ jest.mock('../../src/modules/operational-settings', () => ({
 
 import type { NextFunction, Request, Response } from 'express';
 import { BadRequestError } from '../../src/utils/errors';
+import { toCinemaWallClockDate } from '../../src/utils/showtimeDateTime';
+import { operationalSettings } from '../../src/modules/operational-settings';
 import { toggleSeatMaintenanceSchema } from '../../src/modules/showtime/core/suatchieu.validator';
 import showtimeAdminRouter from '../../src/modules/showtime/core/suatchieu.admin.routes';
 import * as showtimeController from '../../src/modules/showtime/core/suatchieu.controller';
@@ -60,10 +62,11 @@ import { validateNoSingleSeatGap } from '../../src/modules/booking/reservation/s
 import { createCounterSale } from '../../src/modules/booking/counter-sale/counterSale.service';
 
 describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
-  const futureShowtime = new Date(Date.now() + 3 * 60 * 60 * 1000);
+  const futureShowtime = toCinemaWallClockDate(new Date(Date.now() + 3 * 60 * 60 * 1000));
 
   beforeEach(() => {
     jest.clearAllMocks();
+    (operationalSettings.get as jest.Mock).mockResolvedValue({ ThoiGianGiuGhePhut: 10 });
     mockPrisma.$transaction.mockImplementation(async (cb: (tx: typeof mockTx) => Promise<unknown>) =>
       cb(mockTx),
     );
@@ -205,6 +208,7 @@ describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
 
       const seatMap = await getSeatMap('show-1');
 
+      expect(seatMap.ThoiGianGiuGhePhut).toBe(10);
       expect(
         seatMap.Ghe.map((s) => ({
           TenGhe: s.TenGhe,
@@ -251,7 +255,7 @@ describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
         }),
       ).rejects.toThrow(BadRequestError);
 
-      const pastShowtime = new Date(Date.now() - 60 * 60 * 1000);
+      const pastShowtime = toCinemaWallClockDate(new Date(Date.now() - 60 * 60 * 1000));
       mockPrisma.suatChieu.findFirst.mockResolvedValueOnce({
         MaSuatChieu: 'show-past',
         NgayChieu: pastShowtime,
@@ -384,7 +388,7 @@ describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
     });
 
     it('rejects BAO_TRI or room-disabled seats in createCounterSale', async () => {
-      const futureDate = new Date(Date.now() + 2 * 60 * 60 * 1000);
+      const futureDate = toCinemaWallClockDate(new Date(Date.now() + 2 * 60 * 60 * 1000));
       mockPrisma.suatChieu.findFirst.mockResolvedValue({
         MaSuatChieu: 'show-1',
         NgayChieu: futureDate,

@@ -7,6 +7,7 @@ import {
 } from '@prisma/client';
 import app from '../../src/app';
 import prisma from '../../src/config/prisma';
+import { toCinemaWallClockDate } from '../../src/utils/showtimeDateTime';
 import {
   cleanupTestData,
   createTestAdmin,
@@ -41,7 +42,7 @@ describe('Booking QR admission', () => {
     bookingStatus: TrangThaiPhieuDatVe = TrangThaiPhieuDatVe.DA_THANH_TOAN,
     transactionStatus: TrangThaiGiaoDich = TrangThaiGiaoDich.THANH_CONG,
   ) => {
-    const showtimeStart = new Date(Date.now() + startOffsetMinutes * 60 * 1000);
+    const showtimeStart = toCinemaWallClockDate(new Date(Date.now() + startOffsetMinutes * 60 * 1000));
     const movie = await prisma.phim.create({
       data: {
         TenPhim: 'QR Admission Movie',
