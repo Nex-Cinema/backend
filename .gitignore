@@ -58,3 +58,7 @@ logs/
 # Local Git worktrees
 .worktrees/
 
+
+# Local AI cache and Python tools
+__pycache__/
+.venv/

@@ -10,7 +10,7 @@ import { requireRoles } from '../middlewares/role.middleware';
 import { authRouter, accountRouter, userAdminRouter } from '../modules/identity';
 import { movieRouter, movieAdminRouter, reviewRouter, movieReviewRouter } from '../modules/catalog';
 import { publicRouter as showtimeRouter, adminRouter as showtimeAdminRouter } from '../modules/showtime';
-import { reservationRouter, historyRouter } from '../modules/booking';
+import { reservationRouter, historyRouter, assistantRouter } from '../modules/booking';
 import {
   paymentRouter,
   paymentGatewayPublicRouter,
@@ -47,6 +47,7 @@ router.use('/auth', authRouter);
 router.use('/phim', movieReviewRouter, movieRouter);
 router.use('/suat-chieu', showtimeRouter);
 router.use('/dat-ve', reservationRouter);
+router.use('/assistant', assistantRouter);
 router.use('/payment', paymentGatewayPublicRouter, paymentRouter);
 router.use('/lich-su-giao-dich', historyRouter);
 router.use('/danh-gia', reviewRouter);

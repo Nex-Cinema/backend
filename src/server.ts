@@ -31,7 +31,7 @@ const listenForRequests = (): Promise<Server> =>
     const handleError = (error: Error): void => reject(error);
 
     server.once('error', handleError);
-    server.listen(PORT, () => {
+    server.listen({ port: PORT, host: process.env.BIND_HOST }, () => {
       server.off('error', handleError);
       resolve(server);
     });

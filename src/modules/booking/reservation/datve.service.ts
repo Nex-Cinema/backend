@@ -256,6 +256,7 @@ const holdSeatsWithGapCheckTx = async (
     sortedSeatIds: string[];
     maTaiKhoan: string;
     expireAt: Date;
+    expectedTotal?: number;
     now: Date;
   },
 ) => {
@@ -298,10 +299,17 @@ const holdSeatsWithGapCheckTx = async (
   validateNoSingleSeatGap(rowSeats, { selectedSeatIds: sortedSeatIds, maTaiKhoan, now: txNow });
   await holdSeats(tx, maSuatChieu, maTaiKhoan, sortedSeatIds, expireAt, txNow);
 
-  return tx.gheSuatChieu.findMany({
+  const held = await tx.gheSuatChieu.findMany({
     where: { MaGheSuatChieu: { in: sortedSeatIds }, MaSuatChieu: maSuatChieu },
-    select: { MaGheSuatChieu: true, TrangThai: true, ThoiGianGiuGhe: true },
+    select: { MaGheSuatChieu: true, TrangThai: true, ThoiGianGiuGhe: true, GiaVe: true },
   });
+  if (params.expectedTotal !== undefined) {
+    const total = held.reduce((sum, seat) => sum.plus(seat.GiaVe), new Prisma.Decimal(0));
+    if (held.length !== sortedSeatIds.length || !total.equals(params.expectedTotal)) {
+      throw new ConflictError('Giá vé đã thay đổi. Vui lòng chọn lại ghế và kiểm tra tổng tiền.');
+    }
+  }
+  return held;
 };
 
 /**
@@ -311,6 +319,7 @@ export const giuGhe = async (
   maSuatChieu: string,
   seatIds: string[],
   maTaiKhoan: string,
+  expectedTotal?: number,
 ) => {
   const settings = await operationalSettings.get();
   const now = new Date();
@@ -321,7 +330,7 @@ export const giuGhe = async (
 
   await releaseExpiredHolds(now, maSuatChieu);
   const updatedSeats = await prisma.$transaction(
-    (tx) => holdSeatsWithGapCheckTx(tx, { maSuatChieu, sortedSeatIds, maTaiKhoan, expireAt, now }),
+    (tx) => holdSeatsWithGapCheckTx(tx, { maSuatChieu, sortedSeatIds, maTaiKhoan, expireAt, now, expectedTotal }),
     { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
   );
   emitSeatStatusChanged(maSuatChieu, sortedSeatIds);
@@ -410,12 +419,21 @@ const loadValidatedHeldSeatsForSimulation = async (
   return { customer, heldSeats };
 };
 
+// Quotes only veto a changed amount. Stored seat prices or an existing
+// pending booking always determine the charge.
+const checkCheckoutTotal = (actual: number, expected?: number) => {
+  if (expected !== undefined && expected !== actual) {
+    throw new ConflictError('Giá vé đã thay đổi. Vui lòng chọn lại ghế và kiểm tra tổng tiền.');
+  }
+};
+
 export const thanhToanGiaLap = async (
   maSuatChieu: string,
   seatIds: string[],
   phuongThuc: 'TIEN_MAT',
   ketQua: 'THANH_CONG' | 'THAT_BAI',
   maTaiKhoan: string,
+  expectedTotal?: number,
 ) => {
   const now = new Date();
   const sortedSeatIds = sortUniqueIds(seatIds);
@@ -436,6 +454,7 @@ export const thanhToanGiaLap = async (
     };
   }
 
+  checkCheckoutTotal(totalAmount, expectedTotal);
   const maThamChieuDoiTac = `REF_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
   const result = await createPaidBookingTransaction(
     customer.MaKhachHang,
@@ -624,6 +643,7 @@ const runCheckoutTransaction = async (params: {
   paymentExpiresAt: Date;
   now: Date;
   normalizedKey?: string;
+  expectedTotal?: number;
 }) =>
   prisma.$transaction(
     async (tx) => {
@@ -639,6 +659,7 @@ const runCheckoutTransaction = async (params: {
       });
       if (reused) {
         await validateShowtimeOpenForBookingTx(tx, params.maSuatChieu, new Date(), 'payment');
+        checkCheckoutTotal(reused.data.TongTien, params.expectedTotal);
         return { response: reused, createdNew: false };
       }
 
@@ -652,6 +673,7 @@ const runCheckoutTransaction = async (params: {
         now: params.now,
         idempotencyKey: params.normalizedKey,
       });
+      checkCheckoutTotal(created.data.TongTien, params.expectedTotal);
       return { response: created, createdNew: true };
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
@@ -663,6 +685,7 @@ export const thanhToan = async (
   phuongThuc: 'VNPAY' | 'PAYOS',
   maTaiKhoan: string,
   idempotencyKey?: string,
+  expectedTotal?: number,
 ) => {
   const now = new Date();
   const sortedSeatIds = sortUniqueIds(seatIds);
@@ -692,6 +715,7 @@ export const thanhToan = async (
       paymentExpiresAt,
       now,
       normalizedKey,
+      expectedTotal,
     });
     if (createdNew) {
       emitSeatStatusChanged(maSuatChieu, sortedSeatIds);
@@ -711,7 +735,10 @@ export const thanhToan = async (
         phuongThuc,
         now,
       });
-      if (recovered) return recovered;
+      if (recovered) {
+        checkCheckoutTotal(recovered.data.TongTien, expectedTotal);
+        return recovered;
+      }
     }
     throw error;
   }

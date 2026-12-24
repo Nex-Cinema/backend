@@ -16,10 +16,10 @@ const MAX_IDEMPOTENCY_KEY_LENGTH = 100;
  * POST /api/v1/dat-ve/giu-ghe
  */
 export const giuGhe = asyncHandler(async (req: Request, res: Response) => {
-  const { MaSuatChieu, DanhSachMaGheSuatChieu } = req.body as SeatHoldInput;
+  const { MaSuatChieu, DanhSachMaGheSuatChieu, TongTienDuKien } = req.body as SeatHoldInput;
   const maTaiKhoan = req.user!.maTaiKhoan;
 
-  const result = await datVeService.giuGhe(MaSuatChieu, DanhSachMaGheSuatChieu, maTaiKhoan);
+  const result = await datVeService.giuGhe(MaSuatChieu, DanhSachMaGheSuatChieu, maTaiKhoan, TongTienDuKien);
 
   return sendSuccess(res, 'Giữ ghế thành công', result);
 });
@@ -45,6 +45,7 @@ export const thanhToanGiaLap = asyncHandler(async (req: Request, res: Response) 
     DanhSachMaGheSuatChieu,
     PhuongThucThanhToan,
     KetQuaThanhToan,
+    TongTienDuKien,
   } = req.body as PaymentSimulationInput;
   const maTaiKhoan = req.user!.maTaiKhoan;
 
@@ -54,6 +55,7 @@ export const thanhToanGiaLap = asyncHandler(async (req: Request, res: Response) 
     PhuongThucThanhToan,
     KetQuaThanhToan,
     maTaiKhoan,
+    TongTienDuKien,
   );
 
   if (!result.success) {
@@ -70,7 +72,7 @@ export const thanhToanGiaLap = asyncHandler(async (req: Request, res: Response) 
  * POST /api/v1/dat-ve/thanh-toan
  */
 export const thanhToan = asyncHandler(async (req: Request, res: Response) => {
-  const { MaSuatChieu, DanhSachMaGheSuatChieu, PhuongThucThanhToan } = req.body as RealPaymentInput;
+  const { MaSuatChieu, DanhSachMaGheSuatChieu, PhuongThucThanhToan, TongTienDuKien } = req.body as RealPaymentInput;
   const maTaiKhoan = req.user!.maTaiKhoan;
   const rawIdempotencyKey = req.header('Idempotency-Key')?.trim();
   const idempotencyKey = rawIdempotencyKey ? rawIdempotencyKey : undefined;
@@ -85,6 +87,7 @@ export const thanhToan = asyncHandler(async (req: Request, res: Response) => {
     PhuongThucThanhToan,
     maTaiKhoan,
     idempotencyKey,
+    TongTienDuKien,
   );
 
   return sendSuccess(res, result.message, result.data);

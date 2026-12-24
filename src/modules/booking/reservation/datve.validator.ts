@@ -24,6 +24,8 @@ export const seatHoldSchema = z.object({
   }).uuid('Mã suất chiếu phải là định dạng UUID hợp lệ'),
 
   DanhSachMaGheSuatChieu: seatIdListSchema,
+  // A stale quote can veto a hold or checkout. It can never set the price.
+  TongTienDuKien: z.number().finite().nonnegative().optional(),
 });
 
 export type SeatHoldInput = z.infer<typeof seatHoldSchema>;
@@ -38,13 +40,7 @@ export type ShowtimeIdParam = z.infer<typeof showtimeIdParamSchema>;
 // New Validators for Booking & Payment
 // ========================
 
-export const paymentSimulationSchema = z.object({
-  MaSuatChieu: z.string({
-    required_error: 'Mã suất chiếu là bắt buộc',
-  }).uuid('Mã suất chiếu phải là định dạng UUID hợp lệ'),
-
-  DanhSachMaGheSuatChieu: seatIdListSchema,
-
+export const paymentSimulationSchema = seatHoldSchema.extend({
   PhuongThucThanhToan: z.literal('TIEN_MAT', {
     required_error: 'Phương thức thanh toán là bắt buộc',
     invalid_type_error: 'Phương thức thanh toán giả lập phải là TIEN_MAT',
@@ -58,13 +54,7 @@ export const paymentSimulationSchema = z.object({
 
 export type PaymentSimulationInput = z.infer<typeof paymentSimulationSchema>;
 
-export const realPaymentSchema = z.object({
-  MaSuatChieu: z.string({
-    required_error: 'Mã suất chiếu là bắt buộc',
-  }).uuid('Mã suất chiếu phải là định dạng UUID hợp lệ'),
-
-  DanhSachMaGheSuatChieu: seatIdListSchema,
-
+export const realPaymentSchema = seatHoldSchema.extend({
   PhuongThucThanhToan: z.enum(['VNPAY', 'PAYOS'], {
     required_error: 'Phương thức thanh toán là bắt buộc',
     invalid_type_error: 'Phương thức thanh toán phải là VNPAY hoặc PAYOS',

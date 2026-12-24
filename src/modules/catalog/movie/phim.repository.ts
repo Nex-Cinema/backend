@@ -1,4 +1,5 @@
 import { Phim, Prisma } from '@prisma/client';
+import { aliasesMatching } from '../../../utils/movieTitles';
 import prisma from '../../../config/prisma';
 import { PhimQueryInput } from './phim.validator';
 
@@ -24,12 +25,19 @@ const buildWhereClause = (query: PhimQueryInput): Prisma.PhimWhereInput => {
 
   // Search in TenPhim, TheLoai, DaoDien, DienVien
   if (keyword) {
+    const aliases = aliasesMatching(keyword);
     where.OR = [
+      ...(aliases.length ? [{ TenPhim: { in: aliases } }] : []),
       { TenPhim: { contains: keyword } },
       { TheLoai: { contains: keyword } },
       { DaoDien: { contains: keyword } },
       { DienVien: { contains: keyword } },
     ];
+  }
+
+  // Apply the end-of-run filter before counting and paginating, even for searches.
+  if (query.conChieuTuNgay) {
+    where.AND = [{ OR: [{ NgayKetThuc: null }, { NgayKetThuc: { gte: query.conChieuTuNgay } }] }];
   }
 
   if (theLoai) {
@@ -261,4 +269,27 @@ export const countRelatedTicketDetailsByMovieId = async (
       },
     },
   });
+};
+
+/** Also resolve movies that are announced but do not have a showtime yet. */
+export const ticketTitles = async () => (
+  await prisma.phim.findMany({
+    where: { KhaDung: true },
+    select: { MaPhim: true, TenPhim: true },
+    orderBy: { NgayKhoiChieu: 'desc' },
+  })
+).map(({ MaPhim, TenPhim }) => ({ id: MaPhim, title: TenPhim }));
+
+/** Public text for a "more like this" request, including upcoming titles. */
+export const ticketDescription = async (id: string) => {
+  const movie = await prisma.phim.findFirst({
+    where: { MaPhim: id, KhaDung: true },
+    select: { TenPhim: true, TheLoai: true, NoiDung: true, DaoDien: true },
+  });
+  if (!movie) return null;
+  return {
+    text: [movie.TenPhim, movie.TheLoai, movie.NoiDung?.replace(/<[^>]*>/g, ' '), movie.DaoDien]
+      .filter(Boolean).join('. ').slice(0, 320),
+    genres: movie.TheLoai, director: movie.DaoDien,
+  };
 };
