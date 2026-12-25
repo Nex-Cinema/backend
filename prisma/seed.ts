@@ -139,7 +139,7 @@ interface MovieSeed {
 }
 
 const MOVIES: MovieSeed[] = [
-  // 12 Now-Showing Movies (preserving all original Nex AI titles verbatim)
+  // 18 Now-Showing Movies (preserving all original Nex AI titles verbatim)
   {
     title: 'Avengers: Endgame',
     duration: 181,
@@ -308,8 +308,92 @@ const MOVIES: MovieSeed[] = [
     poster: 'https://image.tmdb.org/t/p/w500/uDO8zWDhfWwoFdKS4fzkUJt0Rf0.jpg',
     nowShowing: true,
   },
+  {
+    title: 'The Dark Knight',
+    duration: 152,
+    genres: 'Hành động, Tội phạm, Tâm lý',
+    startOffset: -21,
+    endOffset: 49,
+    director: 'Christopher Nolan',
+    cast: 'Christian Bale, Heath Ledger, Aaron Eckhart, Gary Oldman',
+    rating: GioiHanTuoi.C16,
+    overview: 'Batman phải đối mặt với Joker — kẻ tội phạm thiên tài gieo rắc hỗn loạn để thử thách ranh giới đạo đức của thành phố Gotham.',
+    trailer: 'https://www.youtube.com/watch?v=EXeTwQWrcwY',
+    poster: 'https://image.tmdb.org/t/p/w500/qJ2tW6WMUDux911r6m7haRef0WH.jpg',
+    nowShowing: true,
+  },
+  {
+    title: 'Avatar: The Way of Water',
+    duration: 192,
+    genres: 'Khoa học viễn tưởng, Phiêu lưu, Hành động',
+    startOffset: -24,
+    endOffset: 56,
+    director: 'James Cameron',
+    cast: 'Sam Worthington, Zoe Saldaña, Sigourney Weaver, Stephen Lang',
+    rating: GioiHanTuoi.C13,
+    overview: 'Jake Sully và Neytiri dẫn gia đình lánh nạn tại vùng biển Pandora để bảo vệ các con trước hiểm họa cũ quay trở lại.',
+    trailer: 'https://www.youtube.com/watch?v=d9MyW72ELq0',
+    poster: 'https://image.tmdb.org/t/p/w500/t6HIqrRAclMCA60NsSmeqe9RmNV.jpg',
+    nowShowing: true,
+  },
+  {
+    title: 'Top Gun: Maverick',
+    duration: 130,
+    genres: 'Hành động, Tâm lý',
+    startOffset: -15,
+    endOffset: 46,
+    director: 'Joseph Kosinski',
+    cast: 'Tom Cruise, Miles Teller, Jennifer Connelly, Jon Hamm',
+    rating: GioiHanTuoi.C13,
+    overview: 'Sau hơn 30 năm phục vụ, phi công kỳ cựu Maverick trở lại huấn luyện thế hệ phi công trẻ cho một nhiệm vụ sinh tử.',
+    trailer: 'https://www.youtube.com/watch?v=giXco2jaZ_4',
+    poster: 'https://image.tmdb.org/t/p/w500/62HCnUTziyWcpDaBO2i1DX17ljH.jpg',
+    nowShowing: true,
+  },
+  {
+    title: 'A Quiet Place',
+    duration: 90,
+    genres: 'Kinh dị, Giật gân, Khoa học viễn tưởng',
+    startOffset: -11,
+    endOffset: 38,
+    director: 'John Krasinski',
+    cast: 'Emily Blunt, John Krasinski, Millicent Simmonds, Noah Jupe',
+    rating: GioiHanTuoi.C16,
+    overview: 'Trong thế giới bị quái vật săn mồi theo âm thanh chiếm lĩnh, một gia đình phải sống trong im lặng tuyệt đối để sinh tồn.',
+    trailer: 'https://www.youtube.com/watch?v=WR7cc5t7tv8',
+    poster: 'https://image.tmdb.org/t/p/w500/nAU74GmpUk7t5iklEp3bufwDq4n.jpg',
+    nowShowing: true,
+  },
+  {
+    title: 'Suzume',
+    duration: 122,
+    genres: 'Hoạt hình, Kỳ ảo, Phiêu lưu',
+    startOffset: -13,
+    endOffset: 54,
+    director: 'Makoto Shinkai',
+    cast: 'Nanoka Hara, Hokuto Matsumura, Eri Fukatsu',
+    rating: GioiHanTuoi.P,
+    overview: 'Cô gái 17 tuổi Suzume cùng chàng trai bí ẩn lên đường khắp Nhật Bản để khóa chặt những cánh cửa gây ra thiên tai.',
+    trailer: 'https://www.youtube.com/watch?v=5pTcio2hTSw',
+    poster: 'https://image.tmdb.org/t/p/w500/vIeu8WysZrTSFb2uhPViKjX9EcC.jpg',
+    nowShowing: true,
+  },
+  {
+    title: 'Kung Fu Panda 4',
+    duration: 94,
+    genres: 'Hoạt hình, Hài hước, Gia đình',
+    startOffset: -9,
+    endOffset: 62,
+    director: 'Mike Mitchell',
+    cast: 'Jack Black, Awkwafina, Viola Davis, Dustin Hoffman',
+    rating: GioiHanTuoi.P,
+    overview: 'Po phải tìm kiếm Thần Long Đại Hiệp kế nhiệm đồng thời ngăn chặn mụ phù thủy Tắc Kè Hoa đầy tham vọng.',
+    trailer: 'https://www.youtube.com/watch?v=_inKs4eeHiI',
+    poster: 'https://image.tmdb.org/t/p/w500/kDp1vUBnMpe8ak4rjgl3cLELqjU.jpg',
+    nowShowing: true,
+  },
 
-  // 4 Coming-Soon Movies
+  // 6 Coming-Soon Movies
   {
     title: 'The Lion King',
     duration: 118,
@@ -364,6 +448,34 @@ const MOVIES: MovieSeed[] = [
     overview: 'Judy Hopps và Nick Wilde tái xuất trong một vụ án mới bí ẩn làm đảo lộn toàn bộ thành phố động vật Zootopia.',
     trailer: 'https://www.youtube.com/watch?v=BjkIOU5PhyQ',
     poster: 'https://image.tmdb.org/t/p/w500/oJ7g2CifqpStmoYQyaLQgEU32qO.jpg',
+    nowShowing: false,
+  },
+  {
+    title: 'Deadpool & Wolverine',
+    duration: 128,
+    genres: 'Hành động, Hài hước, Khoa học viễn tưởng',
+    startOffset: 18,
+    endOffset: 80,
+    director: 'Shawn Levy',
+    cast: 'Ryan Reynolds, Hugh Jackman, Emma Corrin, Matthew Macfadyen',
+    rating: GioiHanTuoi.C18,
+    overview: 'Wade Wilson buộc phải hợp tác cùng một Wolverine bất đắc dĩ trong cuộc phiêu lưu đa vũ trụ để cứu lấy thế giới của mình.',
+    trailer: 'https://www.youtube.com/watch?v=73_1biulkYk',
+    poster: 'https://image.tmdb.org/t/p/w500/8cdWjvZQUExUUTzyp4t6EDMubfO.jpg',
+    nowShowing: false,
+  },
+  {
+    title: 'Toy Story 4',
+    duration: 100,
+    genres: 'Hoạt hình, Gia đình, Phiêu lưu',
+    startOffset: 25,
+    endOffset: 85,
+    director: 'Josh Cooley',
+    cast: 'Tom Hanks, Tim Allen, Annie Potts, Tony Hale',
+    rating: GioiHanTuoi.P,
+    overview: 'Woody cùng những người bạn đồ chơi lên đường tìm lại Forky và khám phá ý nghĩa thực sự của sự gắn bó và tự do.',
+    trailer: 'https://www.youtube.com/watch?v=wmiIUN-7qhE',
+    poster: 'https://image.tmdb.org/t/p/w500/w9kR8qbmQ01HwnvK4alvnQ2ca0L.jpg',
     nowShowing: false,
   },
 ];
@@ -627,7 +739,7 @@ async function main() {
   console.log(`✅ Đã tạo 4 Phòng chiếu & ${totalSeats} đơn vị ghế (có lối đi, VIP & Sweetbox)`);
 
   // ========================
-  // 4. 16 Phim (12 đang chiếu + 4 sắp chiếu)
+  // 4. 24 Phim (18 đang chiếu + 6 sắp chiếu)
   // ========================
   const createdMovies = [];
   for (const m of MOVIES) {
@@ -699,18 +811,21 @@ async function main() {
   showtimePlans.push({ dayOffset: 0, hour: 22, minute: 45, roomKey: 'r2d', movieIndex: 8 });
   showtimePlans.push({ dayOffset: 0, hour: 22, minute: 45, roomKey: 'imax', movieIndex: 9 });
 
-  // Days 1..9: 4 rooms × 2 slots/day = 72 showtimes
-  const slotPairs: [number, number][][] = [
-    [[9, 30], [17, 0]],
-    [[13, 15], [20, 45]],
-    [[9, 30], [20, 45]],
-    [[13, 15], [17, 0]],
+  // Days 1..9: 4 rooms × 3 non-overlapping slots/day = 108 showtimes
+  // (max duration 192m + 15m buffer = 207m < 225m slot spacing)
+  const slotTriples: [number, number][][] = [
+    [[9, 30], [13, 15], [17, 0]],
+    [[9, 30], [13, 15], [20, 45]],
+    [[9, 30], [17, 0], [20, 45]],
+    [[13, 15], [17, 0], [20, 45]],
   ];
+  let upcomingCursor = 0;
   for (let d = 1; d <= 9; d += 1) {
     roomKeys.forEach((roomKey, rIdx) => {
-      const pair = slotPairs[(d + rIdx) % slotPairs.length];
-      pair.forEach(([hour, minute], sIdx) => {
-        const movieIndex = (d * 3 + rIdx * 2 + sIdx) % nowShowingMovies.length;
+      const triple = slotTriples[(d + rIdx) % slotTriples.length];
+      triple.forEach(([hour, minute]) => {
+        const movieIndex = upcomingCursor % nowShowingMovies.length;
+        upcomingCursor += 1;
         showtimePlans.push({ dayOffset: d, hour, minute, roomKey, movieIndex });
       });
     });
@@ -1126,7 +1241,7 @@ async function main() {
   console.log(`✅ Đã tạo ${pastBookingCount + 11} phiếu đặt vé kèm Giao dịch & Hoàn tiền mẫu`);
 
   // ========================
-  // 7. 30 Đánh giá phim (chừa lại Inside Out 2 cho khachhang01 tự test viết đánh giá)
+  // 7. Đánh giá phim (chừa lại Inside Out 2 cho khachhang01 tự test viết đánh giá)
   // ========================
   const reviewsToCreate: Prisma.DanhGiaCreateManyInput[] = [];
   for (let mIdx = 0; mIdx < nowShowingMovies.length; mIdx += 1) {
