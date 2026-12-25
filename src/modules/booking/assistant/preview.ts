@@ -9,8 +9,13 @@ import { sendError } from '../../../utils/response';
 const previewKey = () => {
   const file = process.env.NEX_PREVIEW_VOICE_KEY_FILE;
   if (!file || process.env.BIND_HOST !== '127.0.0.1') return;
-  const key = readFileSync(file, 'utf8').trim();
-  return /^[0-9a-f]{64}$/.test(key) ? Buffer.from(key) : undefined;
+  try {
+    const key = readFileSync(file, 'utf8').trim();
+    return /^[0-9a-f]{64}$/.test(key) ? Buffer.from(key) : undefined;
+  } catch {
+    // A missing or unreadable optional credential disables preview only.
+    return undefined;
+  }
 };
 const key = previewKey();
 export const privatePreview = (req: Request) => {

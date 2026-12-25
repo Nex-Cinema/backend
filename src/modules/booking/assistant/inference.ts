@@ -19,10 +19,25 @@ const local = async (path: string, body: string | Buffer | undefined, timeout: n
 
 export const localReady = () => local('health', undefined, 700).then(() => true, () => false);
 
+// The optional local worker serializes each model independently. Keep excess
+// calls out of its thread pool, including across different source IPs.
+const busy = new Set<string>();
+async function withWorker<T>(model: 'listen' | 'speak' | 'rank', task: () => Promise<T>) {
+  if (busy.has(model)) throw unavailable();
+  busy.add(model);
+  try {
+    return await task();
+  } finally {
+    busy.delete(model);
+  }
+}
+
 export const transcribe = async (audio: Buffer) => {
   try {
-    const response = await local('listen', audio, 15_000);
-    return (await response.text()).trim().slice(0, 320);
+    return await withWorker('listen', async () => {
+      const response = await local('listen', audio, 15_000);
+      return (await response.text()).trim().slice(0, 320);
+    });
   } catch {
     throw unavailable();
   }
@@ -30,9 +45,11 @@ export const transcribe = async (audio: Buffer) => {
 
 export const narrate = async (message: string) => {
   try {
-    const response = await local('speak', message.slice(0, 280), 4500);
-    const wav = Buffer.from(await response.arrayBuffer());
-    return wav.toString('ascii', 0, 4) === 'RIFF' ? wav.toString('base64') : null;
+    return await withWorker('speak', async () => {
+      const response = await local('speak', message.slice(0, 280), 4500);
+      const wav = Buffer.from(await response.arrayBuffer());
+      return wav.toString('ascii', 0, 4) === 'RIFF' ? wav.toString('base64') : null;
+    });
   } catch {
     // Never lose a valid seat match to a voice output failure.
     return null;
@@ -54,8 +71,10 @@ export const relevance = async (query: string, shows: TicketShow[]) => {
   let similarities: number[] = [];
   if (movies.length) {
     try {
-      const response = await local('rank', JSON.stringify({ query, movies: descriptions }), 2500);
-      similarities = z.array(z.number().finite()).length(movies.length).parse(await response.json());
+      similarities = await withWorker('rank', async () => {
+        const response = await local('rank', JSON.stringify({ query, movies: descriptions }), 2500);
+        return z.array(z.number().finite()).length(movies.length).parse(await response.json());
+      });
       semantic = true;
     } catch {
       // Catalog word overlap is also available without a running ML worker.

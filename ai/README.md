@@ -62,6 +62,14 @@ The regular frontend subscribes to the Socket.IO room for the selected showtime.
 
 A client may send `TongTienDuKien` in VND with a seat hold or checkout. If the server price differs, the operation returns 409. The amount charged still comes from the database. Reuse the same `Idempotency-Key` when retrying the same checkout request.
 
+## Reverse proxies and local inference limits
+
+Direct connections ignore forwarded addresses. When using a reverse proxy, set `TRUSTED_PROXY_CIDRS` to the comma-separated IP addresses or networks of the proxies that connect to Express. For example, use `127.0.0.1,::1` only when the proxy runs on the same host and only trusted clients can reach the app on loopback. Configure the edge to replace forwarded headers from untrusted clients. See [Express behind proxies](https://expressjs.com/en/guide/behind-proxies/). An invalid list disables trust. This setting also applies to authentication limits and the 16 concurrent seat-map waits per client.
+
+Keep `NEX_LOCAL_AI_PORT` empty unless the worker is needed. Before opening local inference to the public, cap request sizes, concurrent requests, and shared quotas at the ingress. Per API process and client address, `/listen` accepts 10 requests per minute and returns 429 with `Retry-After` when exhausted. `/plan` accepts 45 requests per minute and can synthesize up to 10 replies per minute. Extra replies retain the text. Only one request per model runs at a time in each process.
+
+If the optional preview credential file is missing or unreadable, regular customer access remains available and preview requests are denied. Failed cloud requests log the operation (`chat` or `realtime`) with an HTTP status or a transport category. Request and response contents are excluded.
+
 ## Audio and credentials
 
 Local voice sends each utterance to Express and its loopback worker. The worker processes audio in memory. Its only inference cache contains public movie vectors. The client keeps a short in-memory conversation and discards reply audio from history. Avoid logging request bodies, audio, transcripts, QR codes or SDP at a reverse proxy.

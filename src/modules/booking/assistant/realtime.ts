@@ -2,6 +2,7 @@ import { cinemaTools, filmConversation, phoneInstructions, prepareBookingTool, s
 import { MAX_SEATS_PER_BOOKING } from '../../../shared/booking.constants';
 import { beginHealth } from './health';
 import { AppError } from '../../../utils/errors';
+import { assistantRequest } from './upstream';
 
 export const realtimeEnabled = () => Boolean(process.env.NEX_REALTIME_API_KEY?.trim());
 
@@ -46,11 +47,10 @@ export const createCall = async (offer: string) => {
   form.set('sdp', offer);
   form.set('session', JSON.stringify(realtimeConfig()));
   try {
-    const upstream = await fetch('https://api.openai.com/v1/realtime/calls', {
+    const upstream = await assistantRequest('realtime', 'https://api.openai.com/v1/realtime/calls', {
       method: 'POST', headers: { Authorization: `Bearer ${process.env.NEX_REALTIME_API_KEY}` },
       body: form, signal: AbortSignal.timeout(15_000), redirect: 'error',
     });
-    if (!upstream.ok) throw new Error();
     const sdp = await upstream.text();
     if (!sdp.startsWith('v=0')) throw new Error();
     return { sdp, health: beginHealth() };

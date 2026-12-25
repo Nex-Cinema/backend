@@ -19,28 +19,35 @@ const router = Router();
 
 // Bounded process-local limiter. Production installations with multiple replicas
 // should also set a shared quota on the ingress, especially for billed sessions.
-const limit = (max: number): RequestHandler => {
+const quota = (max: number) => {
   const entries = new Map<string, { count: number; until: number }>();
-  return (req, res, next) => {
-    const key = req.user?.maTaiKhoan || req.ip || 'unknown';
+  return (key: string) => {
     const now = Date.now();
     let entry = entries.get(key);
     if (!entry || now >= entry.until) {
       if (entries.size >= 4096) {
         for (const [id, item] of entries) if (item.until <= now) entries.delete(id);
+        if (entries.size >= 4096) return 60;
       }
       entry = { count: 0, until: now + 60_000 };
-      if (entries.size < 4096 || entries.has(key)) entries.set(key, entry);
-      else entry.count = max;
+      entries.set(key, entry);
     }
-    if (++entry.count > max) {
-      res.set('Retry-After', String(Math.ceil((entry.until - now) / 1000)));
-      sendError(res, 'Bạn chờ một chút rồi thử lại nhé.', 429);
-      return;
-    }
-    next();
+    return ++entry.count > max ? Math.ceil((entry.until - now) / 1000) : 0;
   };
 };
+
+const limit = (max: number): RequestHandler => {
+  const retryAfter = quota(max);
+  return (req, res, next) => {
+    const seconds = retryAfter(req.user?.maTaiKhoan || req.ip || 'unknown');
+    if (!seconds) return next();
+    res.set('Retry-After', String(seconds));
+    sendError(res, 'Bạn chờ một chút rồi thử lại nhé.', 429);
+  };
+};
+
+// A caller can exhaust synthesized speech without losing access to text.
+const narrationRetryAfter = quota(10);
 
 router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
@@ -59,11 +66,12 @@ router.get('/movies', limit(30), asyncHandler(async (req, res) => {
 router.post('/plan', limit(45), validate(planSchema), asyncHandler(async (req, res) => {
   const input: PlanInput = req.body;
   const plan = await planVisit(input);
-  const audio = input.narrate && plan.message ? await narrate(plan.message) : undefined;
+  const audio = input.narrate && plan.message && !narrationRetryAfter(req.ip || 'unknown')
+    ? await narrate(plan.message) : undefined;
   return sendSuccess(res, 'Gợi ý đặt vé', { ...plan, audio });
 }));
 
-router.post('/listen', limit(18), raw({ type: 'application/octet-stream', limit: 640000, inflate: false }),
+router.post('/listen', limit(10), raw({ type: 'application/octet-stream', limit: 640000, inflate: false }),
   asyncHandler(async (req, res) => {
     if (!Buffer.isBuffer(req.body) || req.body.length < 6400 || req.body.length % 2) {
       return sendError(res, 'Đoạn ghi âm chưa hợp lệ.', 422);

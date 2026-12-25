@@ -6,6 +6,7 @@ import { readGenre } from './interpret';
 import { corrected, subjectWords } from './movies';
 import { realtimeEnabled } from './realtime';
 import { AppError } from '../../../utils/errors';
+import { assistantRequest } from './upstream';
 
 const chatMessage = z.object({ role: z.enum(['user', 'assistant']), text: z.string().min(1).max(450) }).strict();
 export const chatSchema = z.object({
@@ -41,7 +42,7 @@ export const publicFacts = (result: Lookup) => ({
 });
 
 const askModel = async (input: object[], tools: boolean, signal: AbortSignal) => {
-  const response = await fetch('https://api.openai.com/v1/responses', {
+  const response = await assistantRequest('chat', 'https://api.openai.com/v1/responses', {
     method: 'POST', redirect: 'error', signal,
     headers: { Authorization: `Bearer ${process.env.NEX_REALTIME_API_KEY}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -51,7 +52,6 @@ const askModel = async (input: object[], tools: boolean, signal: AbortSignal) =>
       tools: tools ? cinemaTools.map(tool => ({ ...tool, strict: true })) : [],
     }),
   });
-  if (!response.ok) throw new Error('chat unavailable');
   return outputSchema.parse(await response.json());
 };
 
