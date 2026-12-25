@@ -9,6 +9,7 @@ import {
   cancelBookingBodySchema,
 } from './datve.validator';
 import { authMiddleware } from '../../../middlewares/auth.middleware';
+import { seatHoldRateLimiter } from '../../../middlewares/rateLimit.middleware';
 import { requireRoles } from '../../../middlewares/role.middleware';
 import { Role } from '@prisma/client';
 import { env } from '../../../config/env';
@@ -33,6 +34,7 @@ router.post(
   '/giu-ghe',
   authMiddleware,
   requireRoles(Role.CUSTOMER),
+  seatHoldRateLimiter,
   validate(seatHoldSchema),
   datVeController.giuGhe,
 );

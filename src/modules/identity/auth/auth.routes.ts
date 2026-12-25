@@ -1,6 +1,11 @@
 import { Router } from 'express';
 import * as authController from './auth.controller';
 import { authMiddleware } from '../../../middlewares/auth.middleware';
+import {
+  forgotPasswordRateLimiter,
+  loginRateLimiter,
+  otpVerifyRateLimiter,
+} from '../../../middlewares/rateLimit.middleware';
 import { validate } from '../../../middlewares/validate.middleware';
 import {
   registerSchema,
@@ -25,7 +30,7 @@ router.post('/register', validate(registerSchema), authController.register);
  * @desc    Đăng nhập và nhận access token + refresh token
  * @access  Public
  */
-router.post('/login', validate(loginSchema), authController.login);
+router.post('/login', loginRateLimiter, validate(loginSchema), authController.login);
 
 /**
  * @route   POST /api/v1/auth/refresh-token
@@ -59,6 +64,7 @@ router.get('/me', authMiddleware, authController.getMe);
  */
 router.post(
   '/forgot-password',
+  forgotPasswordRateLimiter,
   validate(forgotPasswordSchema),
   authController.forgotPassword,
 );
@@ -70,6 +76,7 @@ router.post(
  */
 router.post(
   '/verify-reset-otp',
+  otpVerifyRateLimiter,
   validate(verifyResetOtpSchema),
   authController.verifyResetOtp,
 );
@@ -81,6 +88,7 @@ router.post(
  */
 router.post(
   '/reset-password',
+  otpVerifyRateLimiter,
   validate(resetPasswordSchema),
   authController.resetPassword,
 );

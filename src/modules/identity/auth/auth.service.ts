@@ -35,14 +35,13 @@ import {
 } from '../../../utils/errors';
 import {
   findTaiKhoanByEmail,
-  updatePasswordAndRevokeTokens,
 } from '../account/taikhoan.repository';
 import {
   createPasswordResetOtp,
   invalidatePreviousOtps,
   findActiveOtpByAccountId,
   incrementOtpAttempts,
-  markOtpAsUsed,
+  consumeOtpAndUpdatePasswordTx,
 } from './otp.repository';
 import { sendResetOtpEmail } from '../../../utils/email.util';
 import { randomInt } from 'crypto';
@@ -406,14 +405,18 @@ export const resetPassword = async (input: ResetPasswordInput): Promise<void> =>
     throw new BadRequestError('Mã xác nhận không hợp lệ');
   }
 
-  // OTP verified successfully!
-  
-  // 1. Mark OTP as used
-  await markOtpAsUsed(activeOtp.MaOtp);
-
-  // 2. Hash new password
+  // Hash before transaction so CPU-heavy bcrypt work stays outside DB locks.
   const newPasswordHash = await hashPassword(MatKhauMoi);
 
-  // 3. Update password & revoke all refresh tokens in a database transaction
-  await updatePasswordAndRevokeTokens(taiKhoan.MaTaiKhoan, newPasswordHash);
+  // Atomically consume OTP, update password, and revoke all refresh tokens.
+  const consumed = await consumeOtpAndUpdatePasswordTx({
+    maOtp: activeOtp.MaOtp,
+    maTaiKhoan: taiKhoan.MaTaiKhoan,
+    newPasswordHash,
+    maxAttempts: MAX_PASSWORD_RESET_OTP_ATTEMPTS,
+    now: new Date(),
+  });
+  if (!consumed) {
+    throw new BadRequestError('Mã xác nhận đã được sử dụng hoặc đã hết hạn');
+  }
 };

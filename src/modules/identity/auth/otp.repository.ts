@@ -77,3 +77,43 @@ export const markOtpAsUsed = async (maOtp: string) => {
     },
   });
 };
+
+/**
+ * Atomically consume an unused, unexpired OTP (within attempt cap),
+ * update the account password, and revoke all active refresh tokens.
+ */
+export const consumeOtpAndUpdatePasswordTx = async (params: {
+  maOtp: string;
+  maTaiKhoan: string;
+  newPasswordHash: string;
+  maxAttempts: number;
+  now: Date;
+}): Promise<boolean> =>
+  prisma.$transaction(async (tx) => {
+    const consumed = await tx.passwordResetOtp.updateMany({
+      where: {
+        MaOtp: params.maOtp,
+        MaTaiKhoan: params.maTaiKhoan,
+        DaSuDung: false,
+        HetHanLuc: { gt: params.now },
+        SoLanThu: { lt: params.maxAttempts },
+      },
+      data: { DaSuDung: true },
+    });
+
+    if (consumed.count !== 1) {
+      return false;
+    }
+
+    await tx.taiKhoan.update({
+      where: { MaTaiKhoan: params.maTaiKhoan },
+      data: { MatKhau: params.newPasswordHash },
+    });
+
+    await tx.refreshToken.updateMany({
+      where: { MaTaiKhoan: params.maTaiKhoan, BiThuHoi: false },
+      data: { BiThuHoi: true },
+    });
+
+    return true;
+  });
