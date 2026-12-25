@@ -144,6 +144,14 @@ describe('PR B2 unit tests: validators, Seat Gap Rule, idempotency, and cancella
       NgayChieu: futureShowtime,
       GioChieu: futureShowtime,
     });
+    mockTx.$queryRaw.mockResolvedValue([
+      {
+        MaSuatChieu: 'sc-1',
+        KhaDung: true,
+        NgayChieu: futureShowtime,
+        GioChieu: futureShowtime,
+      },
+    ]);
   });
 
   describe('datve.validator', () => {

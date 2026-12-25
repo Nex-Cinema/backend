@@ -9,6 +9,7 @@ import app from '../../src/app';
 import prisma from '../../src/config/prisma';
 import { toCinemaWallClockDate } from '../../src/utils/showtimeDateTime';
 import { processPaymentConfirmation } from '../../src/modules/billing/payment/payment.service';
+import { reservePaymentAttemptTx } from '../../src/modules/billing/payment/payment.repository';
 import {
   cleanupTestData,
   createTestAdmin,
@@ -219,12 +220,22 @@ describe('Final Pre-merge Hardening Concurrency & Regression Tests (MySQL 8.4)',
         }),
     ]);
 
-    expect([disableRes.status, holdRes1.status].sort()).not.toEqual([200, 200]);
+    expect(disableRes.status).not.toBe(500);
+    expect(holdRes1.status).not.toBe(500);
     const afterDisableSc = await prisma.suatChieu.findUniqueOrThrow({ where: { MaSuatChieu: sDisable.showtime.MaSuatChieu } });
     const afterDisableHolds = await prisma.gheSuatChieu.count({
       where: { MaSuatChieu: sDisable.showtime.MaSuatChieu, TrangThai: 'DANG_GIU' },
     });
-    expect(afterDisableSc.KhaDung === false && afterDisableHolds > 0).toBe(false);
+    if (disableRes.status === 200) {
+      expect([400, 404]).toContain(holdRes1.status);
+      expect(afterDisableSc.KhaDung).toBe(false);
+      expect(afterDisableHolds).toBe(0);
+    } else {
+      expect(holdRes1.status).toBe(200);
+      expect(disableRes.status).toBe(400);
+      expect(afterDisableSc.KhaDung).toBe(true);
+      expect(afterDisableHolds).toBe(2);
+    }
 
     // Delete vs Hold
     const start2 = new Date(startWall.getTime() + 4 * 60 * 60 * 1000);
@@ -243,12 +254,22 @@ describe('Final Pre-merge Hardening Concurrency & Regression Tests (MySQL 8.4)',
         }),
     ]);
 
-    expect([deleteRes.status, holdRes2.status].sort()).not.toEqual([200, 200]);
+    expect(deleteRes.status).not.toBe(500);
+    expect(holdRes2.status).not.toBe(500);
     const maybeDeleted = await prisma.suatChieu.findUnique({ where: { MaSuatChieu: sDelete.showtime.MaSuatChieu } });
+    const remainingSeats = await prisma.gheSuatChieu.count({ where: { MaSuatChieu: sDelete.showtime.MaSuatChieu } });
     if (deleteRes.status === 200) {
+      expect([400, 404]).toContain(holdRes2.status);
       expect(maybeDeleted).toBeNull();
+      expect(remainingSeats).toBe(0);
     } else {
-      expect(maybeDeleted).not.toBeNull();
+      expect(holdRes2.status).toBe(200);
+      expect(deleteRes.status).toBe(400);
+      expect(maybeDeleted?.KhaDung).toBe(true);
+      const heldAfterDeleteFail = await prisma.gheSuatChieu.count({
+        where: { MaSuatChieu: sDelete.showtime.MaSuatChieu, TrangThai: 'DANG_GIU' },
+      });
+      expect(heldAfterDeleteFail).toBe(2);
     }
   }, 25000);
 
@@ -515,5 +536,68 @@ describe('Final Pre-merge Hardening Concurrency & Regression Tests (MySQL 8.4)',
     expect(checkInRes.body.data.DanhSachGhe).toEqual(['A1']);
     expect(checkInRes.body.data.Phim.TenPhim).toBe(shortMovie.TenPhim);
     expect(checkInRes.body.data.PhongChieu.TenPhong).toBe(room.TenPhong);
+  }, 20000);
+
+  it('10. Rejects creating or reusing PayOS/VNPay payment links when showtime started or disabled, even with valid hold TTL (REV-07)', async () => {
+    const { shortMovie, room, loaiNgay, startWall } = await seedRoomAndMovies();
+    const holdUntil = new Date(Date.now() + 5 * 60 * 1000);
+    const customerScope = { type: 'CUSTOMER' as const, maKhachHang: customerId, maTaiKhoan: customerAccountId };
+
+    // Case A: showtime already started (-5 min), active hold & reusable PaymentUrl still valid
+    const startedWall = futureWall(-5 / 60);
+    const startedSc = await createShowtimeWithSeats(shortMovie.MaPhim, room.MaPhong, loaiNgay.MaLoaiNgay, startedWall, 80000, true);
+    await prisma.gheSuatChieu.update({
+      where: { MaGheSuatChieu: startedSc.seats[0].MaGheSuatChieu },
+      data: { TrangThai: 'DANG_GIU', MaTaiKhoanGiu: customerAccountId, ThoiGianGiuGhe: holdUntil },
+    });
+    const startedBooking = await prisma.phieuDatVe.create({
+      data: {
+        MaKhachHang: customerId,
+        TongTien: 90000,
+        TrangThai: TrangThaiPhieuDatVe.CHO_THANH_TOAN,
+        HetHanLuc: holdUntil,
+        ChiTietDatVes: { create: [{ MaGheSuatChieu: startedSc.seats[0].MaGheSuatChieu, GiaVe: 90000 }] },
+        GiaoDichs: {
+          create: [{
+            PhuongThuc: PhuongThucThanhToan.PAYOS,
+            SoTien: 90000,
+            TrangThai: TrangThaiGiaoDich.CHO_XU_LY,
+            PaymentUrl: 'https://pay.example.com/active',
+            MaGiaoDichNgoai: '123456',
+            HetHanLuc: holdUntil,
+          }],
+        },
+      },
+    });
+    await expect(reservePaymentAttemptTx(startedBooking.MaPhieuDat, 'PAYOS', customerScope)).rejects.toThrow('đã bắt đầu');
+    await expect(reservePaymentAttemptTx(startedBooking.MaPhieuDat, 'VNPAY', customerScope)).rejects.toThrow('đã bắt đầu');
+
+    // Case B: future showtime disabled (KhaDung = false), active hold still valid
+    const disabledSc = await createShowtimeWithSeats(shortMovie.MaPhim, room.MaPhong, loaiNgay.MaLoaiNgay, new Date(startWall.getTime() + 6 * 3600000), 80000, false);
+    await prisma.gheSuatChieu.update({
+      where: { MaGheSuatChieu: disabledSc.seats[0].MaGheSuatChieu },
+      data: { TrangThai: 'DANG_GIU', MaTaiKhoanGiu: customerAccountId, ThoiGianGiuGhe: holdUntil },
+    });
+    const disabledBooking = await prisma.phieuDatVe.create({
+      data: {
+        MaKhachHang: customerId,
+        TongTien: 90000,
+        TrangThai: TrangThaiPhieuDatVe.CHO_THANH_TOAN,
+        HetHanLuc: holdUntil,
+        ChiTietDatVes: { create: [{ MaGheSuatChieu: disabledSc.seats[0].MaGheSuatChieu, GiaVe: 90000 }] },
+        GiaoDichs: {
+          create: [{
+            PhuongThuc: PhuongThucThanhToan.VNPAY,
+            SoTien: 90000,
+            TrangThai: TrangThaiGiaoDich.CHO_XU_LY,
+            PaymentUrl: 'https://vnpay.example.com/active',
+            MaGiaoDichNgoai: 'vnp-123',
+            HetHanLuc: holdUntil,
+          }],
+        },
+      },
+    });
+    await expect(reservePaymentAttemptTx(disabledBooking.MaPhieuDat, 'PAYOS', customerScope)).rejects.toThrow('tạm khóa');
+    await expect(reservePaymentAttemptTx(disabledBooking.MaPhieuDat, 'VNPAY', customerScope)).rejects.toThrow('tạm khóa');
   }, 20000);
 });

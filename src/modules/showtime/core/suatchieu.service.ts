@@ -250,7 +250,16 @@ export const updateSuatChieuService = async (
     async (tx) => {
       await lockRoomsForSchedulingTx(tx, [existingSc.MaPhong, preTxTargetRoomId]);
 
-      // Re-read showtime under room lock so concurrent Admin updates are never evaluated on stale state
+      // Lock the showtime row BEFORE locking any ghe_suat_chieu rows so lock order is strictly
+      // phong_chieu -> suat_chieu -> ghe_suat_chieu across Admin mutations and Customer giuGhe.
+      await tx.$queryRaw<Array<{ MaSuatChieu: string }>>`
+        SELECT MaSuatChieu
+        FROM suat_chieu
+        WHERE MaSuatChieu = ${maSuatChieu}
+        FOR UPDATE
+      `;
+
+      // Re-read showtime under room + showtime locks so concurrent Admin updates are never evaluated on stale state
       const currentSc = await tx.suatChieu.findUnique({
         where: { MaSuatChieu: maSuatChieu },
       });
@@ -456,6 +465,13 @@ export const deleteSuatChieuService = async (maSuatChieu: string): Promise<SuatC
   return prisma.$transaction(
     async (tx) => {
       await lockRoomsForSchedulingTx(tx, [existingSc.MaPhong]);
+
+      await tx.$queryRaw<Array<{ MaSuatChieu: string }>>`
+        SELECT MaSuatChieu
+        FROM suat_chieu
+        WHERE MaSuatChieu = ${maSuatChieu}
+        FOR UPDATE
+      `;
 
       const currentSc = await tx.suatChieu.findUnique({
         where: { MaSuatChieu: maSuatChieu },

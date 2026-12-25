@@ -259,13 +259,31 @@ const holdSeatsWithGapCheckTx = async (
     now: Date;
   },
 ) => {
-  const { maSuatChieu, sortedSeatIds, maTaiKhoan, expireAt, now } = params;
-  const rowSeats = await findAffectedRowSnapshotsTx(tx, maSuatChieu, sortedSeatIds, 'neighborhood');
+  const { maSuatChieu, sortedSeatIds, maTaiKhoan, expireAt } = params;
 
-  // Re-validate showtime status & start time AFTER locking seats (ReadCommitted)
-  // to eliminate TOCTOU races with concurrent Admin disable/delete/reschedule.
+  // Lock suat_chieu FIRST before locking ghe_suat_chieu rows to match Admin's
+  // phong_chieu -> suat_chieu -> ghe_suat_chieu hierarchy and prevent InnoDB deadlocks.
   const txNow = new Date();
-  await validateShowtimeOpenForBookingTx(tx, maSuatChieu, txNow, 'hold');
+  const lockedShowtimes = await tx.$queryRaw<
+    Array<{ MaSuatChieu: string; KhaDung: boolean | number; NgayChieu: Date; GioChieu: Date }>
+  >`
+    SELECT MaSuatChieu, KhaDung, NgayChieu, GioChieu
+    FROM suat_chieu
+    WHERE MaSuatChieu = ${maSuatChieu}
+    FOR UPDATE
+  `;
+  const lockedShowtime = lockedShowtimes[0];
+  if (!lockedShowtime) {
+    throw new NotFoundError(`Không tìm thấy suất chiếu với mã: ${maSuatChieu}`);
+  }
+  if (!Boolean(lockedShowtime.KhaDung)) {
+    throw new BadRequestError('Suất chiếu đã bị tạm khóa, không thể giữ ghế.');
+  }
+  if (combineShowtimeDateTime(lockedShowtime.NgayChieu, lockedShowtime.GioChieu) <= txNow) {
+    throw new BadRequestError('Suất chiếu đã bắt đầu, không thể giữ ghế.');
+  }
+
+  const rowSeats = await findAffectedRowSnapshotsTx(tx, maSuatChieu, sortedSeatIds, 'neighborhood');
 
   const rowSeatMap = new Map(rowSeats.map((s) => [s.maGheSuatChieu, s]));
   const allHoldable = sortedSeatIds.every((id) => {
