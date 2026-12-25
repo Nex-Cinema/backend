@@ -119,9 +119,9 @@ export const interpret = (input: PlanInput, titles: Title[], today: string): Int
     } else p.people = total;
   }
 
-  const places = [...new Set([...raw.matchAll(/(?<![\p{L}\d])([a-z])\s*([1-9]\d?)(?![\p{L}\d])/gu)]
+  const places = [...new Set([...raw.matchAll(/(?<![\p{L}\d])([a-z]{2}(?=\d)|[a-z])\s*([1-9]\d?)(?![\p{L}\d])/gu)]
     .map(([, letter, n]) => letter.toUpperCase() + n))];
-  const row = text.match(/\b(?:hang|day ghe|row) ([a-z])\b/)?.[1]?.toUpperCase();
+  const row = text.match(/\b(?:hang|day ghe|row) ([a-z]{1,2})\b/)?.[1]?.toUpperCase();
   if (places.length > MAX_SEATS_PER_BOOKING) return notice(`Bạn chọn tối đa ${MAX_SEATS_PER_BOOKING} chỗ nhé.`);
   if (places.length) {
     p.places = places;

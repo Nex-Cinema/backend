@@ -52,6 +52,8 @@ describe('cinema language and local time', () => {
     ['Hai người lớn và 1 bé', { people: 3, family: true }],
     ['two adults and two children', { people: 4, family: true }],
     ['phim dưới hai tiếng cho con 8 tuổi', { duration: 119, family: true }],
+    ['2 vé hàng AA', { people: 2, row: 'AA' }],
+    ['2 vé AA1 AA2', { people: 2, places: ['AA1', 'AA2'] }],
     ['2 vé hàng c', { people: 2, row: 'C' }],
     ['hai vé A1 A2', { people: 2, places: ['A1', 'A2'] }],
     ['Inception ghế đôi E3–E4', { movieId: 'b', people: 2, seat: 'double', places: ['E3', 'E4'] }],
@@ -216,4 +218,10 @@ describe('suggested blocks of seats', () => {
     }
     expect(pick({ people: 5 }, row('A'))).toBeNull();
   });
+});
+test('double-letter rows do not alias row A and two remaining single seats allow a solo ticket', () => {
+  const criteria = planSchema.parse({ preferences: { places: ['AA2'], people: 1 } }).preferences;
+  const inventory = [unit(1), unit(2), unit(1, 'AA'), unit(2, 'AA')];
+  const pick = suggestSeats(show, inventory, criteria, now);
+  expect(pick?.seats.map(seat => seat.id)).toEqual(['AA2']);
 });

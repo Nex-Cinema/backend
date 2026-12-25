@@ -49,8 +49,9 @@ export const suggestSeats = (show: TicketShow, inventory: TicketSeat[], criteria
       if (capacity !== people) continue;
       // Couples occupy both columns. E3 and E4 may refer to one booking unit.
       if (criteria.places && !criteria.places.every(place => seats.some(seat => {
-        const column = Number(place.slice(1));
-        return place[0] === seat.row.toUpperCase() && seat.column <= column && column < seat.column + seat.width;
+        const rowName = seat.row.toUpperCase();
+        const column = Number(place.slice(rowName.length));
+        return place.startsWith(rowName) && seat.column <= column && column < seat.column + seat.width;
       }))) continue;
       const total = seats.reduce((sum, item) => sum + item.price, 0);
       if (criteria.maxTotal && (total > criteria.maxTotal || (criteria.strictBudget && total === criteria.maxTotal))) continue;
