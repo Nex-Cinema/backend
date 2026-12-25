@@ -147,6 +147,58 @@ export const taoPhim = async (input: CreatePhimInput): Promise<Phim> => {
   });
 };
 
+const toUtcDateMidnight = (date: Date): Date =>
+  new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+
+const assertCanUpdateDuration = async (
+  maPhim: string,
+  currentThoiLuong: number,
+): Promise<void> => {
+  const activeShowtimes = await prisma.suatChieu.findMany({
+    where: { MaPhim: maPhim, KhaDung: true },
+    select: { NgayChieu: true, GioChieu: true },
+  });
+
+  const nowMs = Date.now();
+  const hasOngoingOrFutureShowtime = activeShowtimes.some((sc) => {
+    const startMs = combineShowtimeDateTime(sc.NgayChieu, sc.GioChieu).getTime();
+    return startMs + currentThoiLuong * 60_000 > nowMs;
+  });
+
+  if (hasOngoingOrFutureShowtime) {
+    throw new BadRequestError(
+      'Không thể thay đổi thời lượng khi phim đang có suất chiếu hoạt động hoặc sắp chiếu.',
+    );
+  }
+};
+
+const assertActiveShowtimesWithinReleaseWindow = async (
+  maPhim: string,
+  ngayKhoiChieu: Date,
+  ngayKetThuc: Date | null,
+): Promise<void> => {
+  const startDateOnly = toUtcDateMidnight(ngayKhoiChieu);
+  const endDateOnly = ngayKetThuc ? toUtcDateMidnight(ngayKetThuc) : null;
+
+  const outOfWindowShowtime = await prisma.suatChieu.findFirst({
+    where: {
+      MaPhim: maPhim,
+      KhaDung: true,
+      OR: [
+        { NgayChieu: { lt: startDateOnly } },
+        ...(endDateOnly ? [{ NgayChieu: { gt: endDateOnly } }] : []),
+      ],
+    },
+    select: { MaSuatChieu: true },
+  });
+
+  if (outOfWindowShowtime) {
+    throw new BadRequestError(
+      'Không thể cập nhật khoảng ngày phát hành vì có suất chiếu hoạt động nằm ngoài khoảng ngày mới.',
+    );
+  }
+};
+
 const checkCanUpdateActiveStatus = async (maPhim: string): Promise<void> => {
   const showtimes = await prisma.suatChieu.findMany({
     where: { MaPhim: maPhim },
@@ -194,6 +246,14 @@ export const capNhatPhim = async (
 
   if (input.KhaDung !== undefined && input.KhaDung !== existing.KhaDung) {
     await checkCanUpdateActiveStatus(maPhim);
+  }
+
+  if (input.ThoiLuong !== undefined && input.ThoiLuong !== existing.ThoiLuong) {
+    await assertCanUpdateDuration(maPhim, existing.ThoiLuong);
+  }
+
+  if (input.NgayKhoiChieu !== undefined || input.NgayKetThuc !== undefined) {
+    await assertActiveShowtimesWithinReleaseWindow(maPhim, ngayKhoiChieu, ngayKetThuc);
   }
 
   return update(maPhim, {
