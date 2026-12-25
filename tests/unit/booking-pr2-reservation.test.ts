@@ -323,9 +323,132 @@ describe('PR B2 unit tests: validators, Seat Gap Rule, idempotency, and cancella
         }),
       ).toThrow(BadRequestError);
     });
+
+    it('allows selecting 1 seat when a pocket has exactly 2 adjacent normal seats (middle or edge)', () => {
+      const middlePocket = makeRowSeats(
+        [
+          { col: 1, status: 'DA_DAT' },
+          { col: 2 },
+          { col: 3 },
+          { col: 4, status: 'DA_DAT' },
+        ],
+        now,
+      );
+      expect(() =>
+        validateNoSingleSeatGap(middlePocket, {
+          selectedSeatIds: ['B2'],
+          maTaiKhoan: 'acc-1',
+          now,
+        }),
+      ).not.toThrow();
+      expect(() =>
+        validateNoSingleSeatGap(middlePocket, {
+          selectedSeatIds: ['B3'],
+          maTaiKhoan: 'acc-1',
+          now,
+        }),
+      ).not.toThrow();
+
+      const edgePocket = makeRowSeats(
+        [
+          { col: 1 },
+          { col: 2 },
+          { col: 3, status: 'DA_DAT' },
+        ],
+        now,
+      );
+      expect(() =>
+        validateNoSingleSeatGap(edgePocket, {
+          selectedSeatIds: ['B2'],
+          maTaiKhoan: 'acc-1',
+          now,
+        }),
+      ).not.toThrow();
+    });
+
+    it('still blocks selecting the middle seat of a 3-seat pocket', () => {
+      const threeSeatPocket = makeRowSeats(
+        [
+          { col: 1, status: 'DA_DAT' },
+          { col: 2 },
+          { col: 3 },
+          { col: 4 },
+          { col: 5, status: 'DA_DAT' },
+        ],
+        now,
+      );
+      expect(() =>
+        validateNoSingleSeatGap(threeSeatPocket, {
+          selectedSeatIds: ['B3'],
+          maTaiKhoan: 'acc-1',
+          now,
+        }),
+      ).toThrow(BadRequestError);
+      expect(() =>
+        validateNoSingleSeatGap(threeSeatPocket, {
+          selectedSeatIds: ['B2'],
+          maTaiKhoan: 'acc-1',
+          now,
+        }),
+      ).not.toThrow();
+    });
+
+    it('does not treat a mixed single + couple 2-unit pocket as a 2-single-seat exception', () => {
+      const mixedPocket = makeRowSeats(
+        [
+          { col: 1, status: 'DA_DAT' },
+          { col: 2, width: 1 },
+          { col: 3, width: 2 },
+          { col: 5, status: 'DA_DAT' },
+        ],
+        now,
+      );
+      expect(() =>
+        validateNoSingleSeatGap(mixedPocket, {
+          selectedSeatIds: ['B3'],
+          maTaiKhoan: 'acc-1',
+          now,
+        }),
+      ).toThrow(BadRequestError);
+    });
   });
 
   describe('giuGhe & huyGiuGhe', () => {
+    it('giuGhe rejects couple seat selections whose total capacity exceeds MAX_SEATS_PER_BOOKING', async () => {
+      mockPrisma.suatChieu.findFirst.mockResolvedValue({
+        MaSuatChieu: 'show-1',
+        NgayChieu: futureShowtime,
+        GioChieu: futureShowtime,
+        KhaDung: true,
+      });
+
+      const coupleSeats = [1, 3, 5, 7, 9].map((col, idx) => ({
+        MaGheSuatChieu: `E${idx + 1}`,
+        Ghe: { ViTriDay: 'E', ViTriCot: col, DoRongCot: 2, SucChua: 2 },
+      }));
+      const coupleSnapshots = coupleSeats.map((seat) => ({
+        MaGheSuatChieu: seat.MaGheSuatChieu,
+        KhaDung: true,
+        TrangThai: 'TRONG',
+        MaTaiKhoanGiu: null,
+        ThoiGianGiuGhe: null,
+        Ghe: {
+          ...seat.Ghe,
+          KhaDung: true,
+          LoaiGhe: { KhaDung: true },
+        },
+      }));
+
+      mockTx.gheSuatChieu.findMany
+        .mockResolvedValueOnce(coupleSeats)
+        .mockResolvedValueOnce(coupleSeats)
+        .mockResolvedValueOnce(coupleSnapshots);
+
+      await expect(
+        giuGhe('show-1', coupleSeats.map((s) => s.MaGheSuatChieu), 'acc-1'),
+      ).rejects.toThrow(`tối đa ${MAX_SEATS_PER_BOOKING} chỗ ngồi`);
+      expect(mockHoldSeats).not.toHaveBeenCalled();
+    });
     it('giuGhe enforces Seat Gap Rule before calling holdSeats and locks only neighborhood seats', async () => {
       mockPrisma.suatChieu.findFirst.mockResolvedValue({
         MaSuatChieu: 'show-1',

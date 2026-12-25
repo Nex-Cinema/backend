@@ -7,6 +7,7 @@ export interface RowSeatSnapshot {
   viTriDay: string;
   viTriCot: number;
   doRongCot: number;
+  sucChua?: number;
   khaDung: boolean;
   trangThai: TrangThaiGheSuatChieu;
   maTaiKhoanGiu: string | null;
@@ -117,12 +118,45 @@ const assertNotMiddleOrEdgeSingleGap = (
   );
 };
 
+const collectTwoSingleSeatPocketIndices = (
+  segment: RowSeatSnapshot[],
+  states: SeatOccupancy[],
+): Set<number> => {
+  const allowedIndices = new Set<number>();
+  let index = 0;
+
+  while (index < states.length) {
+    if (states[index] === 'OCCUPIED') {
+      index += 1;
+      continue;
+    }
+
+    const start = index;
+    while (index + 1 < states.length && states[index + 1] !== 'OCCUPIED') {
+      index += 1;
+    }
+
+    if (
+      index - start + 1 === 2
+      && segment[start].doRongCot === 1
+      && segment[index].doRongCot === 1
+    ) {
+      allowedIndices.add(start);
+      allowedIndices.add(index);
+    }
+    index += 1;
+  }
+
+  return allowedIndices;
+};
+
 const assertSegmentHasNoSingleSeatGap = (
   segment: RowSeatSnapshot[],
   selectedSet: Set<string>,
   options: SeatGapValidationOptions,
 ): void => {
   const states = segment.map((seat) => classifySeatState(seat, selectedSet, options));
+  const twoSeatPocketIndices = collectTwoSingleSeatPocketIndices(segment, states);
   let index = 0;
 
   while (index < states.length) {
@@ -136,7 +170,7 @@ const assertSegmentHasNoSingleSeatGap = (
       index += 1;
     }
 
-    if (start === index) {
+    if (start === index && !twoSeatPocketIndices.has(start)) {
       assertNotMiddleOrEdgeSingleGap(segment, states, start);
     }
     index += 1;
@@ -146,7 +180,8 @@ const assertSegmentHasNoSingleSeatGap = (
 /**
  * Validates the cinema Seat Gap Rule across every affected row segment:
  * rejects selections that leave an isolated single normal seat (DoRongCot = 1)
- * between selected/occupied seats or next to a row/aisle edge.
+ * between selected/occupied seats or next to a row/aisle edge, except when the
+ * pre-selection available pocket contains only two adjacent single seats.
  */
 export const validateNoSingleSeatGap = (
   rowSeats: RowSeatSnapshot[],
