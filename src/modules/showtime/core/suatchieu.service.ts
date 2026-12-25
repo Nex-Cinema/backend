@@ -4,7 +4,9 @@ import {
   findSuatChieus,
   findSuatChieuById,
   findOverlappingShowtimes,
-  countSoldTickets,
+  lockRoomsForSchedulingTx,
+  countTicketHistoryForShowtime,
+  countActiveBookingsOrHoldsForShowtime,
   findGheSuatChieusByShowtime,
   findShowtimeForSeatMap,
 } from './suatchieu.repository';
@@ -25,6 +27,22 @@ import { operationalSettings } from '../../operational-settings';
  */
 export const getCombinedDateTime = combineShowtimeDateTime;
 
+const toUtcDateOnly = (date: Date): string => date.toISOString().slice(0, 10);
+
+const assertDateWithinMovieReleaseWindow = (
+  ngayChieu: Date,
+  phim: { NgayKhoiChieu: Date; NgayKetThuc: Date | null },
+): void => {
+  const showDate = toUtcDateOnly(ngayChieu);
+  const startDate = toUtcDateOnly(phim.NgayKhoiChieu);
+  if (showDate < startDate) {
+    throw new BadRequestError('Ngày chiếu không được trước ngày khởi chiếu của phim');
+  }
+  if (phim.NgayKetThuc && showDate > toUtcDateOnly(phim.NgayKetThuc)) {
+    throw new BadRequestError('Ngày chiếu không được sau ngày kết thúc phát hành của phim');
+  }
+};
+
 /**
  * Check if a showtime conflicts with other showtimes in the same room
  */
@@ -34,11 +52,17 @@ export const checkConflict = async (
   gioChieu: Date,
   thoiLuongPhim: number,
   excludeMaSuatChieu?: string,
+  tx?: Prisma.TransactionClient,
 ): Promise<void> => {
   const newStart = getCombinedDateTime(ngayChieu, gioChieu);
   const newEnd = new Date(newStart.getTime() + thoiLuongPhim * 60 * 1000);
 
-  const existingShowtimes = await findOverlappingShowtimes(maPhong, ngayChieu, excludeMaSuatChieu);
+  const existingShowtimes = await findOverlappingShowtimes(
+    maPhong,
+    ngayChieu,
+    excludeMaSuatChieu,
+    tx,
+  );
 
   for (const esc of existingShowtimes) {
     const escStart = getCombinedDateTime(esc.NgayChieu, esc.GioChieu);
@@ -104,17 +128,38 @@ export const createSuatChieuService = async (input: CreateSuatChieuInput): Promi
     throw new NotFoundError('Không tìm thấy loại ngày hoạt động');
   }
 
-  // 4. Assert time is not in the past
+  // 4. Assert time is not in the past and falls within movie release window
   const startDateTime = getCombinedDateTime(input.NgayChieu, input.GioChieu);
   if (startDateTime < new Date()) {
     throw new BadRequestError('Không thể lên lịch chiếu cho thời gian trong quá khứ');
   }
+  assertDateWithinMovieReleaseWindow(input.NgayChieu, phim);
 
-  // 5. Check conflict
-  await checkConflict(input.MaPhong, input.NgayChieu, input.GioChieu, phim.ThoiLuong);
+  const effectiveKhaDung = input.KhaDung ?? true;
 
-  // 6. Create showtime and generate GheSuatChieu in transaction
+  // 5. Lock room, check conflict, validate active seats, and create showtime in one transaction
   return prisma.$transaction(async (tx) => {
+    await lockRoomsForSchedulingTx(tx, [input.MaPhong]);
+
+    if (effectiveKhaDung) {
+      await checkConflict(input.MaPhong, input.NgayChieu, input.GioChieu, phim.ThoiLuong, undefined, tx);
+    }
+
+    // Query active seats in the room (both seat and seat type must be active)
+    const activeSeats = await tx.ghe.findMany({
+      where: {
+        MaPhong: input.MaPhong,
+        KhaDung: true,
+        LoaiGhe: { KhaDung: true },
+      },
+      include: {
+        LoaiGhe: true,
+      },
+    });
+    if (activeSeats.length === 0) {
+      throw new BadRequestError('Phòng chiếu chưa có ghế hoạt động, không thể mở suất chiếu');
+    }
+
     const newSc = await tx.suatChieu.create({
       data: {
         MaPhim: input.MaPhim,
@@ -123,18 +168,7 @@ export const createSuatChieuService = async (input: CreateSuatChieuInput): Promi
         NgayChieu: input.NgayChieu,
         GioChieu: input.GioChieu,
         GiaVeGoc: input.GiaVeGoc,
-        KhaDung: input.KhaDung ?? true,
-      },
-    });
-
-    // Query active seats in the room
-    const activeSeats = await tx.ghe.findMany({
-      where: {
-        MaPhong: input.MaPhong,
-        KhaDung: true,
-      },
-      include: {
-        LoaiGhe: true,
+        KhaDung: effectiveKhaDung,
       },
     });
 
@@ -155,11 +189,9 @@ export const createSuatChieuService = async (input: CreateSuatChieuInput): Promi
       };
     });
 
-    if (gheSuatChieuData.length > 0) {
-      await tx.gheSuatChieu.createMany({
-        data: gheSuatChieuData,
-      });
-    }
+    await tx.gheSuatChieu.createMany({
+      data: gheSuatChieuData,
+    });
 
     return newSc;
   });
@@ -185,28 +217,28 @@ export const updateSuatChieuService = async (
     throw new NotFoundError('Không tìm thấy suất chiếu');
   }
 
-  // 2. Check if tickets have been sold
-  const soldTicketsCount = await countSoldTickets(maSuatChieu);
-  const affectsSeatsOrPrice =
-    (input.MaPhong && input.MaPhong !== existingSc.MaPhong) ||
-    (input.MaPhim && input.MaPhim !== existingSc.MaPhim) ||
-    (input.GiaVeGoc !== undefined && Number(input.GiaVeGoc) !== Number(existingSc.GiaVeGoc)) ||
-    (input.MaLoaiNgay && input.MaLoaiNgay !== existingSc.MaLoaiNgay);
+  // 2. Compute changed fields and validate new entities
+  const roomChanged = Boolean(input.MaPhong && input.MaPhong !== existingSc.MaPhong);
+  const movieChanged = Boolean(input.MaPhim && input.MaPhim !== existingSc.MaPhim);
+  const priceChanged = input.GiaVeGoc !== undefined && Number(input.GiaVeGoc) !== Number(existingSc.GiaVeGoc);
+  const dayTypeChanged = Boolean(input.MaLoaiNgay && input.MaLoaiNgay !== existingSc.MaLoaiNgay);
+  const dateChanged = Boolean(input.NgayChieu && toUtcDateOnly(input.NgayChieu) !== toUtcDateOnly(existingSc.NgayChieu));
+  const timeChanged = Boolean(
+    input.GioChieu && input.GioChieu.toISOString().slice(11, 19) !== existingSc.GioChieu.toISOString().slice(11, 19),
+  );
+  const disabling = input.KhaDung === false && existingSc.KhaDung === true;
+  const enabling = input.KhaDung === true && existingSc.KhaDung === false;
+  const effectiveKhaDung = input.KhaDung ?? existingSc.KhaDung;
 
-  if (soldTicketsCount > 0 && affectsSeatsOrPrice) {
-    throw new BadRequestError('Không thể sửa đổi phim, phòng chiếu, giá vé hoặc loại ngày của suất chiếu đã bán vé');
-  }
-
-  // 3. Assert new entities if provided
   let phim = existingSc.Phim;
-  if (input.MaPhim && input.MaPhim !== existingSc.MaPhim) {
+  if (movieChanged && input.MaPhim) {
     const p = await prisma.phim.findUnique({ where: { MaPhim: input.MaPhim } });
     if (!p || !p.KhaDung) throw new NotFoundError('Không tìm thấy phim hoạt động');
     phim = p;
   }
 
   let phong = existingSc.PhongChieu;
-  if (input.MaPhong && input.MaPhong !== existingSc.MaPhong) {
+  if (roomChanged && input.MaPhong) {
     const pr = await prisma.phongChieu.findUnique({
       where: { MaPhong: input.MaPhong },
       include: { LoaiPhong: true },
@@ -216,30 +248,80 @@ export const updateSuatChieuService = async (
   }
 
   let loaiNgay = existingSc.LoaiNgay;
-  if (input.MaLoaiNgay && input.MaLoaiNgay !== existingSc.MaLoaiNgay) {
+  if (dayTypeChanged && input.MaLoaiNgay) {
     const ln = await prisma.loaiNgay.findUnique({ where: { MaLoaiNgay: input.MaLoaiNgay } });
     if (!ln || !ln.KhaDung) throw new NotFoundError('Không tìm thấy loại ngày hoạt động');
     loaiNgay = ln;
   }
 
-  // 4. Validate date/time conflict
   const newNgay = input.NgayChieu ?? existingSc.NgayChieu;
   const newGio = input.GioChieu ?? existingSc.GioChieu;
   const newRoomId = input.MaPhong ?? existingSc.MaPhong;
 
-  if (input.NgayChieu || input.GioChieu) {
+  if (dateChanged || timeChanged) {
     const startDateTime = getCombinedDateTime(newNgay, newGio);
     if (startDateTime < new Date()) {
       throw new BadRequestError('Không thể lên lịch chiếu cho thời gian trong quá khứ');
     }
   }
-
-  if (input.NgayChieu || input.GioChieu || input.MaPhong || input.MaPhim) {
-    await checkConflict(newRoomId, newNgay, newGio, phim.ThoiLuong, maSuatChieu);
+  if (movieChanged || dateChanged || enabling) {
+    assertDateWithinMovieReleaseWindow(newNgay, phim);
   }
 
-  // 5. Perform update and adjust seats in transaction
+  // Release expired holds outside the transaction to preserve global lock order.
+  const now = new Date();
+  await releaseExpiredHolds(now, maSuatChieu);
+
+  // 3. Perform locked validation, update, and seat adjustments in one transaction
   return prisma.$transaction(async (tx) => {
+    await lockRoomsForSchedulingTx(tx, [existingSc.MaPhong, newRoomId]);
+
+    const { activeTicketCount, activeHoldCount } = await countActiveBookingsOrHoldsForShowtime(
+      maSuatChieu,
+      now,
+      tx,
+    );
+    const historyCount = await countTicketHistoryForShowtime(maSuatChieu, tx);
+
+    const hasActiveCommitments = activeTicketCount > 0 || activeHoldCount > 0;
+    const modifiesCoreShowtime =
+      roomChanged || movieChanged || priceChanged || dayTypeChanged || dateChanged || timeChanged || disabling;
+
+    if (hasActiveCommitments && modifiesCoreShowtime) {
+      throw new BadRequestError(
+        'Không thể thay đổi thông tin hoặc tạm khóa suất chiếu khi đang có vé hợp lệ hoặc ghế đang được giữ',
+      );
+    }
+    if (historyCount > 0 && roomChanged) {
+      throw new BadRequestError('Không thể đổi phòng chiếu của suất chiếu đã có lịch sử đặt vé');
+    }
+
+    if (effectiveKhaDung && (dateChanged || timeChanged || roomChanged || movieChanged || enabling)) {
+      await checkConflict(newRoomId, newNgay, newGio, phim.ThoiLuong, maSuatChieu, tx);
+    }
+
+    let replacementSeats: any[] | null = null;
+    if (roomChanged) {
+      replacementSeats = await tx.ghe.findMany({
+        where: { MaPhong: newRoomId, KhaDung: true, LoaiGhe: { KhaDung: true } },
+        include: { LoaiGhe: true },
+      });
+      if (replacementSeats.length === 0) {
+        throw new BadRequestError('Phòng chiếu chưa có ghế hoạt động, không thể mở suất chiếu');
+      }
+    } else if (enabling) {
+      const usableSeats = await tx.gheSuatChieu.count({
+        where: {
+          MaSuatChieu: maSuatChieu,
+          KhaDung: true,
+          Ghe: { KhaDung: true, LoaiGhe: { KhaDung: true } },
+        },
+      });
+      if (usableSeats === 0) {
+        throw new BadRequestError('Phòng chiếu chưa có ghế hoạt động, không thể mở suất chiếu');
+      }
+    }
+
     const updatedSc = await tx.suatChieu.update({
       where: { MaSuatChieu: maSuatChieu },
       data: {
@@ -254,21 +336,16 @@ export const updateSuatChieuService = async (
     });
 
     // If room changed, delete old seats and regenerate
-    if (input.MaPhong && input.MaPhong !== existingSc.MaPhong) {
+    if (roomChanged && replacementSeats) {
       await tx.gheSuatChieu.deleteMany({
         where: { MaSuatChieu: maSuatChieu },
-      });
-
-      const activeSeats = await tx.ghe.findMany({
-        where: { MaPhong: input.MaPhong, KhaDung: true },
-        include: { LoaiGhe: true },
       });
 
       const basePrice = Number(updatedSc.GiaVeGoc);
       const phuThuPhong = Number(phong.LoaiPhong.PhuThu);
       const phuThuNgay = Number(loaiNgay.PhuThu);
 
-      const gheSuatChieuData = activeSeats.map((seat) => {
+      const gheSuatChieuData = replacementSeats.map((seat) => {
         const phuThuGhe = Number(seat.LoaiGhe.PhuThu);
         const ticketPrice = calculateSeatPrice(basePrice, phuThuPhong, phuThuNgay, phuThuGhe, seat.SucChua);
 
@@ -281,15 +358,10 @@ export const updateSuatChieuService = async (
         };
       });
 
-      if (gheSuatChieuData.length > 0) {
-        await tx.gheSuatChieu.createMany({ data: gheSuatChieuData });
-      }
+      await tx.gheSuatChieu.createMany({ data: gheSuatChieuData });
     }
     // If base price or day type changed but room did not change, recalculate prices
-    else if (
-      (input.GiaVeGoc !== undefined && Number(input.GiaVeGoc) !== Number(existingSc.GiaVeGoc)) ||
-      (input.MaLoaiNgay && input.MaLoaiNgay !== existingSc.MaLoaiNgay)
-    ) {
+    else if (priceChanged || dayTypeChanged) {
       const seats = await tx.gheSuatChieu.findMany({
         where: { MaSuatChieu: maSuatChieu },
         include: {
@@ -331,12 +403,28 @@ export const deleteSuatChieuService = async (maSuatChieu: string): Promise<SuatC
     throw new NotFoundError('Không tìm thấy suất chiếu');
   }
 
-  const soldTicketsCount = await countSoldTickets(maSuatChieu);
-  if (soldTicketsCount > 0) {
-    throw new BadRequestError('Không thể xóa suất chiếu đã bán vé');
-  }
+  const now = new Date();
+  await releaseExpiredHolds(now, maSuatChieu);
 
   return prisma.$transaction(async (tx) => {
+    await lockRoomsForSchedulingTx(tx, [existingSc.MaPhong]);
+
+    const { activeTicketCount, activeHoldCount } = await countActiveBookingsOrHoldsForShowtime(
+      maSuatChieu,
+      now,
+      tx,
+    );
+    if (activeTicketCount > 0 || activeHoldCount > 0) {
+      throw new BadRequestError('Không thể xóa suất chiếu đang có vé đặt hoặc ghế đang được giữ');
+    }
+
+    const historyCount = await countTicketHistoryForShowtime(maSuatChieu, tx);
+    if (historyCount > 0) {
+      throw new BadRequestError(
+        'Không thể xóa suất chiếu đã có lịch sử đặt vé; vui lòng tạm khóa suất chiếu thay vì xóa',
+      );
+    }
+
     await tx.gheSuatChieu.deleteMany({
       where: { MaSuatChieu: maSuatChieu },
     });

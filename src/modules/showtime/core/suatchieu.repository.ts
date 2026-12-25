@@ -36,7 +36,7 @@ export const findSuatChieus = async (filters: SuatChieuFilters): Promise<any[]> 
     whereClause.KhaDung = filters.khaDung;
   }
 
-  return prisma.suatChieu.findMany({
+  const showtimes = await prisma.suatChieu.findMany({
     where: whereClause,
     include: {
       Phim: {
@@ -69,6 +69,68 @@ export const findSuatChieus = async (filters: SuatChieuFilters): Promise<any[]> 
       { GioChieu: 'asc' },
     ],
   });
+
+  if (showtimes.length === 0) {
+    return [];
+  }
+
+  const showtimeIds = showtimes.map((sc) => sc.MaSuatChieu);
+  const now = new Date();
+  const [activeDetails, historyDetails, activeHoldGroups] = await Promise.all([
+    prisma.chiTietDatVe.findMany({
+      where: {
+        GheSuatChieu: { MaSuatChieu: { in: showtimeIds } },
+        PhieuDatVe: {
+          KhaDung: true,
+          OR: [
+            { TrangThai: { in: ['DA_THANH_TOAN', 'CHO_HOAN_TIEN'] } },
+            {
+              TrangThai: 'CHO_THANH_TOAN',
+              OR: [{ HetHanLuc: null }, { HetHanLuc: { gt: now } }],
+            },
+          ],
+        },
+      },
+      select: {
+        GheSuatChieu: { select: { MaSuatChieu: true } },
+      },
+    }),
+    prisma.chiTietDatVe.findMany({
+      where: {
+        GheSuatChieu: { MaSuatChieu: { in: showtimeIds } },
+      },
+      select: {
+        GheSuatChieu: { select: { MaSuatChieu: true } },
+      },
+    }),
+    prisma.gheSuatChieu.groupBy({
+      by: ['MaSuatChieu'],
+      where: {
+        MaSuatChieu: { in: showtimeIds },
+        TrangThai: 'DANG_GIU',
+        ThoiGianGiuGhe: { gte: now },
+      },
+      _count: { MaGheSuatChieu: true },
+    }),
+  ]);
+
+  const activeTicketMap = new Map<string, number>();
+  for (const row of activeDetails) {
+    const id = row.GheSuatChieu.MaSuatChieu;
+    activeTicketMap.set(id, (activeTicketMap.get(id) ?? 0) + 1);
+  }
+
+  const historySet = new Set<string>(historyDetails.map((row) => row.GheSuatChieu.MaSuatChieu));
+  const activeHoldMap = new Map<string, number>(
+    activeHoldGroups.map((group) => [group.MaSuatChieu, group._count.MaGheSuatChieu]),
+  );
+
+  return showtimes.map((sc) => ({
+    ...sc,
+    SoVeHieuLuc: activeTicketMap.get(sc.MaSuatChieu) ?? 0,
+    SoGheDangGiu: activeHoldMap.get(sc.MaSuatChieu) ?? 0,
+    CoLichSuDatVe: historySet.has(sc.MaSuatChieu),
+  }));
 };
 
 /**
@@ -90,15 +152,39 @@ export const findSuatChieuById = async (maSuatChieu: string): Promise<any | null
 };
 
 /**
+ * Lock one or more rooms in deterministic ascending order inside a transaction
+ * to serialize concurrent showtime scheduling and prevent deadlocks on room swap.
+ */
+export const lockRoomsForSchedulingTx = async (
+  tx: Prisma.TransactionClient,
+  roomIds: string[],
+): Promise<void> => {
+  const sortedRoomIds = Array.from(new Set(roomIds)).sort();
+  if (sortedRoomIds.length === 0) {
+    return;
+  }
+
+  await tx.$queryRaw<Array<{ MaPhong: string }>>`
+    SELECT MaPhong
+    FROM phong_chieu
+    WHERE MaPhong IN (${Prisma.join(sortedRoomIds)})
+    ORDER BY MaPhong ASC
+    FOR UPDATE
+  `;
+};
+
+/**
  * Find showtimes in the same room for checking time conflicts (over 3 days: NgayChieu - 1 to NgayChieu + 1)
  */
 export const findOverlappingShowtimes = async (
   maPhong: string,
   ngayChieu: Date,
   excludeMaSuatChieu?: string,
+  tx?: Prisma.TransactionClient,
 ): Promise<any[]> => {
+  const client = tx || prisma;
   const targetDate = new Date(ngayChieu);
-  
+
   const prevDate = new Date(targetDate);
   prevDate.setUTCDate(targetDate.getUTCDate() - 1);
   prevDate.setUTCHours(0, 0, 0, 0);
@@ -107,7 +193,7 @@ export const findOverlappingShowtimes = async (
   nextDate.setUTCDate(targetDate.getUTCDate() + 1);
   nextDate.setUTCHours(23, 59, 59, 999);
 
-  return prisma.suatChieu.findMany({
+  return client.suatChieu.findMany({
     where: {
       MaPhong: maPhong,
       KhaDung: true,
@@ -122,6 +208,7 @@ export const findOverlappingShowtimes = async (
     include: {
       Phim: {
         select: {
+          TenPhim: true,
           ThoiLuong: true,
         },
       },
@@ -169,10 +256,14 @@ export const deleteSuatChieu = async (
 };
 
 /**
- * Count the number of ticket details booked for this showtime
+ * Count all historical ticket detail rows referencing this showtime (including expired/cancelled).
  */
-export const countSoldTickets = async (maSuatChieu: string): Promise<number> => {
-  return prisma.chiTietDatVe.count({
+export const countTicketHistoryForShowtime = async (
+  maSuatChieu: string,
+  tx?: Prisma.TransactionClient,
+): Promise<number> => {
+  const client = tx || prisma;
+  return client.chiTietDatVe.count({
     where: {
       GheSuatChieu: {
         MaSuatChieu: maSuatChieu,
@@ -180,6 +271,49 @@ export const countSoldTickets = async (maSuatChieu: string): Promise<number> => 
     },
   });
 };
+
+/**
+ * Count active/valid ticket details and unexpired seat holds for this showtime.
+ */
+export const countActiveBookingsOrHoldsForShowtime = async (
+  maSuatChieu: string,
+  now: Date,
+  tx?: Prisma.TransactionClient,
+): Promise<{ activeTicketCount: number; activeHoldCount: number }> => {
+  const client = tx || prisma;
+  const activeTicketCount = await client.chiTietDatVe.count({
+    where: {
+      GheSuatChieu: {
+        MaSuatChieu: maSuatChieu,
+      },
+      PhieuDatVe: {
+        KhaDung: true,
+        OR: [
+          { TrangThai: { in: ['DA_THANH_TOAN', 'CHO_HOAN_TIEN'] } },
+          {
+            TrangThai: 'CHO_THANH_TOAN',
+            OR: [{ HetHanLuc: null }, { HetHanLuc: { gt: now } }],
+          },
+        ],
+      },
+    },
+  });
+
+  const activeHoldCount = await client.gheSuatChieu.count({
+    where: {
+      MaSuatChieu: maSuatChieu,
+      TrangThai: 'DANG_GIU',
+      ThoiGianGiuGhe: { gte: now },
+    },
+  });
+
+  return { activeTicketCount, activeHoldCount };
+};
+
+/**
+ * Deprecated alias retained for backward compatibility.
+ */
+export const countSoldTickets = countTicketHistoryForShowtime;
 
 // ==========================================
 // Showtime Seats (GheSuatChieu) Queries
