@@ -6,6 +6,9 @@ const mockPrisma = {
     findUniqueOrThrow: jest.fn(),
     upsert: jest.fn(),
   },
+  phieuDatVe: {
+    updateMany: jest.fn(),
+  },
 };
 
 const mockFindBookingForCheckIn = jest.fn();
@@ -101,5 +104,106 @@ describe('admission Vietnam +07:00 check-in boundary & operationalSettings race 
     const result = await getOperationalSettings();
     expect(result).toEqual(existing);
     expect(mockPrisma.cauHinhVanHanh.findUniqueOrThrow).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows check-in when a booking has a clean THANH_CONG payment alongside a duplicate-payment refund (NC-01, NC-09)', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-12-24T11:35:00.000Z'));
+    mockFindBookingForCheckIn.mockResolvedValue({
+      MaPhieuDat: 'booking-dup-1',
+      DaCheckIn: false,
+      TrangThai: 'DA_THANH_TOAN',
+      GiaoDichs: [
+        { TrangThai: 'THANH_CONG', LichSuHoanTiens: [{ TrangThai: 'CHO_XU_LY' }] },
+        { TrangThai: 'THANH_CONG', LichSuHoanTiens: [] },
+      ],
+      _count: { ChiTietDatVes: 2 },
+      ChiTietDatVes: [
+        {
+          GheSuatChieu: {
+            Ghe: { ViTriDay: 'E', ViTriCot: 1, DoRongCot: 2, SucChua: 2 },
+            SuatChieu: {
+              NgayChieu: new Date('2026-12-24T00:00:00.000Z'),
+              GioChieu: new Date('1970-01-01T19:00:00.000Z'),
+              Phim: { TenPhim: 'Inception', ThoiLuong: 120 },
+              PhongChieu: { TenPhong: 'Phòng 01' },
+            },
+          },
+        },
+        {
+          GheSuatChieu: {
+            Ghe: { ViTriDay: 'A', ViTriCot: 1, DoRongCot: 1, SucChua: 1 },
+            SuatChieu: {
+              NgayChieu: new Date('2026-12-24T00:00:00.000Z'),
+              GioChieu: new Date('1970-01-01T19:00:00.000Z'),
+              Phim: { TenPhim: 'Inception', ThoiLuong: 120 },
+              PhongChieu: { TenPhong: 'Phòng 01' },
+            },
+          },
+        },
+      ],
+    });
+    mockMarkBookingCheckedIn.mockResolvedValue({ count: 1 });
+
+    const result = await checkInBooking({ QRPayload: 'QR_booking-dup-1' });
+    expect(result.DaCheckIn).toBe(true);
+    expect(result.SoLuongGhe).toBe(2);
+    expect(result.SoNguoi).toBe(3);
+    expect(result.DanhSachGhe).toEqual(['A1', 'E1–E2']);
+    expect(result.Phim).toEqual({ TenPhim: 'Inception' });
+    expect(result.PhongChieu).toEqual({ TenPhong: 'Phòng 01' });
+    expect(result.SuatChieu).toEqual({
+      NgayChieu: new Date('2026-12-24T00:00:00.000Z'),
+      GioChieu: new Date('1970-01-01T19:00:00.000Z'),
+    });
+  });
+
+  it('rejects check-in when the only THANH_CONG transaction has an active or completed refund (NC-01)', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-12-24T11:35:00.000Z'));
+    mockFindBookingForCheckIn.mockResolvedValue({
+      ...makeValidBooking(),
+      GiaoDichs: [
+        { TrangThai: 'THANH_CONG', LichSuHoanTiens: [{ TrangThai: 'CHO_XU_LY' }] },
+      ],
+    });
+
+    await expect(checkInBooking({ QRPayload: 'QR_booking-vn-1' })).rejects.toThrow(
+      'Vé đang hoàn tiền hoặc đã được hoàn tiền',
+    );
+    expect(mockMarkBookingCheckedIn).not.toHaveBeenCalled();
+  });
+
+  it('markBookingCheckedIn requires at least one clean THANH_CONG transaction instead of blocking all refunds (NC-01)', async () => {
+    const actualRepo = jest.requireActual('../../src/modules/admission/check-in/admission.repository');
+    mockPrisma.phieuDatVe.updateMany.mockResolvedValue({ count: 1 });
+    const checkInAt = new Date('2026-12-24T11:35:00.000Z');
+
+    await actualRepo.markBookingCheckedIn('booking-dup-1', checkInAt);
+
+    expect(mockPrisma.phieuDatVe.updateMany).toHaveBeenCalledWith({
+      where: {
+        MaPhieuDat: 'booking-dup-1',
+        KhaDung: true,
+        TrangThai: 'DA_THANH_TOAN',
+        DaCheckIn: false,
+        GiaoDichs: {
+          some: {
+            TrangThai: 'THANH_CONG',
+            KhaDung: true,
+            LichSuHoanTiens: {
+              none: {
+                KhaDung: true,
+                TrangThai: { in: ['CHO_XU_LY', 'DA_HOAN'] },
+              },
+            },
+          },
+        },
+      },
+      data: {
+        DaCheckIn: true,
+        ThoiGianCheckIn: checkInAt,
+      },
+    });
   });
 });

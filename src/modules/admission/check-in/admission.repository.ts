@@ -10,7 +10,24 @@ export const findBookingForCheckIn = (maPhieuDat: string) =>
         include: {
           GheSuatChieu: {
             include: {
-              SuatChieu: { include: { Phim: true } },
+              Ghe: {
+                select: {
+                  ViTriDay: true,
+                  ViTriCot: true,
+                  DoRongCot: true,
+                  SucChua: true,
+                },
+              },
+              SuatChieu: {
+                include: {
+                  Phim: true,
+                  PhongChieu: {
+                    select: {
+                      TenPhong: true,
+                    },
+                  },
+                },
+              },
             },
           },
         },
@@ -40,10 +57,11 @@ export const markBookingCheckedIn = (
       TrangThai: 'DA_THANH_TOAN',
       DaCheckIn: false,
       GiaoDichs: {
-        some: { TrangThai: 'THANH_CONG', KhaDung: true },
-        none: {
+        some: {
+          TrangThai: 'THANH_CONG',
+          KhaDung: true,
           LichSuHoanTiens: {
-            some: {
+            none: {
               KhaDung: true,
               TrangThai: { in: ['CHO_XU_LY', 'DA_HOAN'] },
             },
