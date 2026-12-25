@@ -10,7 +10,7 @@ import {
 
 const router = Router();
 
-router.get('/', controller.getDanhSachSuatChieu);
+router.get('/', controller.getDanhSachSuatChieuAdmin);
 router.get('/:maSuatChieu', controller.getChiTietSuatChieu);
 router.post('/', validate(createSuatChieuSchema), controller.taoSuatChieu);
 router.put('/:maSuatChieu', validate(updateSuatChieuSchema), controller.capNhatSuatChieu);

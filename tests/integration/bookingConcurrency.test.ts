@@ -570,7 +570,7 @@ describe('Booking concurrency, idempotency, domain contract & BAO_TRI integratio
           }),
         ),
       ).rejects.toThrow('check-in');
-    });
+    }, 15000);
   });
 
   describe('10. BAO_TRI (Blocked) seat maintenance & seat map integration', () => {

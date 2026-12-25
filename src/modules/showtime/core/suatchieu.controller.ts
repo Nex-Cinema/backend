@@ -8,10 +8,10 @@ import {
 } from './suatchieu.validator';
 import { asyncHandler } from '../../../utils/asyncHandler';
 
-export const getDanhSachSuatChieu = asyncHandler(async (req: Request, res: Response) => {
-  const { maPhim, maPhong, ngayChieu, khaDung } = req.query;
+const parseShowtimeListFilters = (query: Request['query'], includeLockMetadata: boolean) => {
+  const { maPhim, maPhong, ngayChieu, khaDung } = query;
 
-  const filters: any = {};
+  const filters: any = { includeLockMetadata };
   if (typeof maPhim === 'string') filters.maPhim = maPhim;
   if (typeof maPhong === 'string') filters.maPhong = maPhong;
   if (typeof ngayChieu === 'string') {
@@ -23,8 +23,16 @@ export const getDanhSachSuatChieu = asyncHandler(async (req: Request, res: Respo
   if (khaDung !== undefined) {
     filters.khaDung = khaDung === 'true';
   }
+  return filters;
+};
 
-  const result = await suatChieuService.getSuatChieus(filters);
+export const getDanhSachSuatChieu = asyncHandler(async (req: Request, res: Response) => {
+  const result = await suatChieuService.getSuatChieus(parseShowtimeListFilters(req.query, false));
+  return sendSuccess(res, 'Lấy danh sách suất chiếu thành công', result);
+});
+
+export const getDanhSachSuatChieuAdmin = asyncHandler(async (req: Request, res: Response) => {
+  const result = await suatChieuService.getSuatChieus(parseShowtimeListFilters(req.query, true));
   return sendSuccess(res, 'Lấy danh sách suất chiếu thành công', result);
 });
 

@@ -285,6 +285,7 @@ export const holdSeats = async (
       MaGheSuatChieu: { in: sortedSeatIds },
       MaSuatChieu: maSuatChieu,
       KhaDung: true,
+      SuatChieu: { KhaDung: true },
       Ghe: { KhaDung: true, LoaiGhe: { KhaDung: true } },
       OR: [
         { TrangThai: 'TRONG' },

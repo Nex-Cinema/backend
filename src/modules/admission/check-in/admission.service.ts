@@ -1,4 +1,5 @@
 import { BadRequestError, NotFoundError } from '../../../utils/errors';
+import { formatSeatLabel } from '../../../utils/seatPricing';
 import { combineShowtimeDateTime } from '../../../utils/showtimeDateTime';
 import { milliseconds } from '../../../shared/time';
 import {
@@ -41,10 +42,12 @@ export const checkInBooking = async (input: CheckInBookingInput) => {
     throw new BadRequestError('Phiếu đặt vé không có thông tin suất chiếu');
   }
 
-  const hasActiveRefund = booking.GiaoDichs.some(
-    (transaction) => transaction.LichSuHoanTiens.length > 0,
+  const hasCleanSuccessfulPayment = booking.GiaoDichs.some(
+    (transaction) =>
+      transaction.TrangThai === 'THANH_CONG'
+      && transaction.LichSuHoanTiens.length === 0,
   );
-  if (hasActiveRefund) {
+  if (!hasCleanSuccessfulPayment) {
     throw new BadRequestError('Vé đang hoàn tiền hoặc đã được hoàn tiền');
   }
 
@@ -74,10 +77,39 @@ export const checkInBooking = async (input: CheckInBookingInput) => {
     throw new BadRequestError('Phiếu đặt vé không hợp lệ hoặc đã được sử dụng');
   }
 
+  const sortedDetails = [...booking.ChiTietDatVes].sort((a, b) => {
+    const gheA = a.GheSuatChieu.Ghe;
+    const gheB = b.GheSuatChieu.Ghe;
+    if (!gheA || !gheB) return 0;
+    const rowDiff = gheA.ViTriDay.localeCompare(gheB.ViTriDay);
+    return rowDiff !== 0 ? rowDiff : gheA.ViTriCot - gheB.ViTriCot;
+  });
+
+  const seatLabels = sortedDetails
+    .map((detail) => {
+      const ghe = detail.GheSuatChieu.Ghe;
+      return ghe ? formatSeatLabel(ghe.ViTriDay, ghe.ViTriCot, ghe.DoRongCot) : null;
+    })
+    .filter((label): label is string => Boolean(label));
+
+  const calculatedGuests = sortedDetails.reduce(
+    (sum, detail) => sum + Math.max(1, detail.GheSuatChieu.Ghe?.SucChua ?? 1),
+    0,
+  );
+  const totalSeats = booking.ChiTietDatVes.length;
+
   return {
     MaPhieuDat: booking.MaPhieuDat,
     DaCheckIn: true,
     ThoiGianCheckIn: thoiGianCheckIn,
-    SoLuongGhe: booking._count.ChiTietDatVes,
+    SoLuongGhe: totalSeats,
+    SoNguoi: Math.max(calculatedGuests, totalSeats),
+    DanhSachGhe: seatLabels,
+    Phim: { TenPhim: showtime.Phim?.TenPhim ?? '' },
+    PhongChieu: { TenPhong: showtime.PhongChieu?.TenPhong ?? '' },
+    SuatChieu: {
+      NgayChieu: showtime.NgayChieu,
+      GioChieu: showtime.GioChieu,
+    },
   };
 };

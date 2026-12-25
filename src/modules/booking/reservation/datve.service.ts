@@ -196,6 +196,35 @@ const findMatchingOrConflictingPendingBooking = (
   return null;
 };
 
+const validateShowtimeOpenForBookingTx = async (
+  tx: Prisma.TransactionClient,
+  maSuatChieu: string,
+  now: Date,
+  action: 'hold' | 'payment',
+): Promise<void> => {
+  const sc = await tx.suatChieu.findUnique({
+    where: { MaSuatChieu: maSuatChieu },
+    select: { MaSuatChieu: true, KhaDung: true, NgayChieu: true, GioChieu: true },
+  });
+  if (!sc) {
+    throw new NotFoundError(`Không tìm thấy suất chiếu với mã: ${maSuatChieu}`);
+  }
+  if (!sc.KhaDung) {
+    throw new BadRequestError(
+      action === 'hold'
+        ? 'Suất chiếu đã bị tạm khóa, không thể giữ ghế.'
+        : 'Suất chiếu đã bị tạm khóa, không thể thực hiện thanh toán.',
+    );
+  }
+  if (combineShowtimeDateTime(sc.NgayChieu, sc.GioChieu) <= now) {
+    throw new BadRequestError(
+      action === 'hold'
+        ? 'Suất chiếu đã bắt đầu, không thể giữ ghế.'
+        : 'Suất chiếu đã bắt đầu, không thể thực hiện thanh toán.',
+    );
+  }
+};
+
 const validateShowtimeOpenForHold = async (maSuatChieu: string, now: Date): Promise<void> => {
   const sc = await prisma.suatChieu.findFirst({
     where: { MaSuatChieu: maSuatChieu, KhaDung: true },
@@ -230,20 +259,44 @@ const holdSeatsWithGapCheckTx = async (
     now: Date;
   },
 ) => {
-  const { maSuatChieu, sortedSeatIds, maTaiKhoan, expireAt, now } = params;
+  const { maSuatChieu, sortedSeatIds, maTaiKhoan, expireAt } = params;
+
+  // Lock suat_chieu FIRST before locking ghe_suat_chieu rows to match Admin's
+  // phong_chieu -> suat_chieu -> ghe_suat_chieu hierarchy and prevent InnoDB deadlocks.
+  const txNow = new Date();
+  const lockedShowtimes = await tx.$queryRaw<
+    Array<{ MaSuatChieu: string; KhaDung: boolean | number; NgayChieu: Date; GioChieu: Date }>
+  >`
+    SELECT MaSuatChieu, KhaDung, NgayChieu, GioChieu
+    FROM suat_chieu
+    WHERE MaSuatChieu = ${maSuatChieu}
+    FOR UPDATE
+  `;
+  const lockedShowtime = lockedShowtimes[0];
+  if (!lockedShowtime) {
+    throw new NotFoundError(`Không tìm thấy suất chiếu với mã: ${maSuatChieu}`);
+  }
+  if (!Boolean(lockedShowtime.KhaDung)) {
+    throw new BadRequestError('Suất chiếu đã bị tạm khóa, không thể giữ ghế.');
+  }
+  if (combineShowtimeDateTime(lockedShowtime.NgayChieu, lockedShowtime.GioChieu) <= txNow) {
+    throw new BadRequestError('Suất chiếu đã bắt đầu, không thể giữ ghế.');
+  }
+
   const rowSeats = await findAffectedRowSnapshotsTx(tx, maSuatChieu, sortedSeatIds, 'neighborhood');
+
   const rowSeatMap = new Map(rowSeats.map((s) => [s.maGheSuatChieu, s]));
   const allHoldable = sortedSeatIds.every((id) => {
     const seat = rowSeatMap.get(id);
-    return seat !== undefined && isSeatHoldableByAccount(seat, maTaiKhoan, now);
+    return seat !== undefined && isSeatHoldableByAccount(seat, maTaiKhoan, txNow);
   });
   if (!allHoldable) {
     throw new BadRequestError('Một hoặc nhiều ghế đã được đặt hoặc đang được giữ bởi người khác.');
   }
 
   assertWithinBookingCapacity(sortedSeatIds.map((id) => rowSeatMap.get(id)?.sucChua));
-  validateNoSingleSeatGap(rowSeats, { selectedSeatIds: sortedSeatIds, maTaiKhoan, now });
-  await holdSeats(tx, maSuatChieu, maTaiKhoan, sortedSeatIds, expireAt, now);
+  validateNoSingleSeatGap(rowSeats, { selectedSeatIds: sortedSeatIds, maTaiKhoan, now: txNow });
+  await holdSeats(tx, maSuatChieu, maTaiKhoan, sortedSeatIds, expireAt, txNow);
 
   return tx.gheSuatChieu.findMany({
     where: { MaGheSuatChieu: { in: sortedSeatIds }, MaSuatChieu: maSuatChieu },
@@ -267,8 +320,9 @@ export const giuGhe = async (
   const expireAt = new Date(now.getTime() + milliseconds.minutes(settings.ThoiGianGiuGhePhut));
 
   await releaseExpiredHolds(now, maSuatChieu);
-  const updatedSeats = await prisma.$transaction((tx) =>
-    holdSeatsWithGapCheckTx(tx, { maSuatChieu, sortedSeatIds, maTaiKhoan, expireAt, now }),
+  const updatedSeats = await prisma.$transaction(
+    (tx) => holdSeatsWithGapCheckTx(tx, { maSuatChieu, sortedSeatIds, maTaiKhoan, expireAt, now }),
+    { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
   );
   emitSeatStatusChanged(maSuatChieu, sortedSeatIds);
 
@@ -346,6 +400,9 @@ const loadValidatedHeldSeatsForSimulation = async (
   assertWithinBookingCapacity(heldSeats.map((seat) => seat.Ghe.SucChua));
 
   const sc = heldSeats[0].SuatChieu;
+  if (!sc.KhaDung) {
+    throw new BadRequestError('Suất chiếu đã bị tạm khóa, không thể thực hiện thanh toán.');
+  }
   if (combineShowtimeDateTime(sc.NgayChieu, sc.GioChieu) <= now) {
     throw new BadRequestError('Suất chiếu đã bắt đầu, không thể thực hiện thanh toán.');
   }
@@ -458,7 +515,12 @@ const validateSeatsAndPriceForPendingTx = async (
   now: Date,
 ) => {
   const rowSeats = await findAffectedRowSnapshotsTx(tx, maSuatChieu, sortedSeatIds, 'selectedOnly');
-  const heldSeats = await findHeldSeatsForPayment(maSuatChieu, sortedSeatIds, maTaiKhoan, now, tx);
+
+  // Re-validate showtime status & start time AFTER locking seats (ReadCommitted)
+  const txNow = new Date();
+  await validateShowtimeOpenForBookingTx(tx, maSuatChieu, txNow, 'payment');
+
+  const heldSeats = await findHeldSeatsForPayment(maSuatChieu, sortedSeatIds, maTaiKhoan, txNow, tx);
   if (heldSeats.length !== sortedSeatIds.length) {
     throw new BadRequestError('Một hoặc nhiều ghế đã hết hạn giữ hoặc không thuộc quyền sở hữu của bạn.');
   }
@@ -466,14 +528,17 @@ const validateSeatsAndPriceForPendingTx = async (
   assertWithinBookingCapacity(heldSeats.map((seat) => seat.Ghe.SucChua));
 
   const sc = heldSeats[0].SuatChieu;
-  if (combineShowtimeDateTime(sc.NgayChieu, sc.GioChieu) <= now) {
+  if (!sc.KhaDung) {
+    throw new BadRequestError('Suất chiếu đã bị tạm khóa, không thể thực hiện thanh toán.');
+  }
+  if (combineShowtimeDateTime(sc.NgayChieu, sc.GioChieu) <= txNow) {
     throw new BadRequestError('Suất chiếu đã bắt đầu, không thể thực hiện thanh toán.');
   }
 
   validateNoSingleSeatGap(rowSeats, {
     selectedSeatIds: sortedSeatIds,
     maTaiKhoan,
-    now,
+    now: now > txNow ? now : txNow,
     treatOtherOwnHoldsAsAvailable: true,
   });
 
@@ -560,31 +625,37 @@ const runCheckoutTransaction = async (params: {
   now: Date;
   normalizedKey?: string;
 }) =>
-  prisma.$transaction(async (tx) => {
-    await lockCustomerForCheckoutTx(tx, params.maKhachHang);
+  prisma.$transaction(
+    async (tx) => {
+      await lockCustomerForCheckoutTx(tx, params.maKhachHang);
 
-    const reused = await tryReuseExistingPendingBookingTx(tx, {
-      maKhachHang: params.maKhachHang,
-      maSuatChieu: params.maSuatChieu,
-      sortedSeatIds: params.sortedSeatIds,
-      phuongThuc: params.phuongThuc,
-      now: params.now,
-      idempotencyKey: params.normalizedKey,
-    });
-    if (reused) return { response: reused, createdNew: false };
+      const reused = await tryReuseExistingPendingBookingTx(tx, {
+        maKhachHang: params.maKhachHang,
+        maSuatChieu: params.maSuatChieu,
+        sortedSeatIds: params.sortedSeatIds,
+        phuongThuc: params.phuongThuc,
+        now: params.now,
+        idempotencyKey: params.normalizedKey,
+      });
+      if (reused) {
+        await validateShowtimeOpenForBookingTx(tx, params.maSuatChieu, new Date(), 'payment');
+        return { response: reused, createdNew: false };
+      }
 
-    const created = await createNewPendingBookingTx(tx, {
-      maKhachHang: params.maKhachHang,
-      maSuatChieu: params.maSuatChieu,
-      sortedSeatIds: params.sortedSeatIds,
-      phuongThuc: params.phuongThuc,
-      maTaiKhoan: params.maTaiKhoan,
-      paymentExpiresAt: params.paymentExpiresAt,
-      now: params.now,
-      idempotencyKey: params.normalizedKey,
-    });
-    return { response: created, createdNew: true };
-  });
+      const created = await createNewPendingBookingTx(tx, {
+        maKhachHang: params.maKhachHang,
+        maSuatChieu: params.maSuatChieu,
+        sortedSeatIds: params.sortedSeatIds,
+        phuongThuc: params.phuongThuc,
+        maTaiKhoan: params.maTaiKhoan,
+        paymentExpiresAt: params.paymentExpiresAt,
+        now: params.now,
+        idempotencyKey: params.normalizedKey,
+      });
+      return { response: created, createdNew: true };
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+  );
 
 export const thanhToan = async (
   maSuatChieu: string,

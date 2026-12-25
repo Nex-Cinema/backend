@@ -1,16 +1,17 @@
 import { Request, Response, NextFunction } from 'express';
+import prisma from '../config/prisma';
 import { verifyAccessToken } from '../utils/jwt';
 import { UnauthorizedError } from '../utils/errors';
 
 /**
- * Verifies the Bearer access token in the Authorization header.
- * Attaches the decoded payload to req.user.
+ * Verifies the Bearer access token in the Authorization header and confirms
+ * the underlying account is still active (`KhaDung = true`).
  */
-export const authMiddleware = (
+export const authMiddleware = async (
   req: Request,
   res: Response,
   next: NextFunction,
-): void => {
+): Promise<void> => {
   try {
     const authHeader = req.headers['authorization'];
 
@@ -25,7 +26,15 @@ export const authMiddleware = (
     }
 
     const decoded = verifyAccessToken(token);
-    req.user = decoded;
+    const account = await prisma.taiKhoan.findUnique({
+      where: { MaTaiKhoan: decoded.maTaiKhoan },
+      select: { KhaDung: true, VaiTro: true },
+    });
+    if (!account || !account.KhaDung) {
+      throw new UnauthorizedError('Tài khoản đã bị vô hiệu hóa');
+    }
+
+    req.user = { ...decoded, vaiTro: account.VaiTro ?? decoded.vaiTro };
 
     next();
   } catch (error) {
@@ -34,13 +43,13 @@ export const authMiddleware = (
 };
 
 /**
- * Optional auth: attach user if token present, but don't reject if not
+ * Optional auth: attach user if token present and account active, but don't reject if not
  */
-export const optionalAuthMiddleware = (
+export const optionalAuthMiddleware = async (
   req: Request,
   res: Response,
   next: NextFunction,
-): void => {
+): Promise<void> => {
   try {
     const authHeader = req.headers['authorization'];
 
@@ -48,7 +57,13 @@ export const optionalAuthMiddleware = (
       const token = authHeader.split(' ')[1];
       if (token) {
         const decoded = verifyAccessToken(token);
-        req.user = decoded;
+        const account = await prisma.taiKhoan.findUnique({
+          where: { MaTaiKhoan: decoded.maTaiKhoan },
+          select: { KhaDung: true, VaiTro: true },
+        });
+        if (account?.KhaDung) {
+          req.user = { ...decoded, vaiTro: account.VaiTro ?? decoded.vaiTro };
+        }
       }
     }
 

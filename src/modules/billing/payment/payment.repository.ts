@@ -2,12 +2,13 @@ import crypto from 'crypto';
 import { Prisma, type GiaoDich } from '@prisma/client';
 import prisma from '../../../config/prisma';
 import { BadRequestError, ConflictError, NotFoundError } from '../../../utils/errors';
+import { combineShowtimeDateTime } from '../../../utils/showtimeDateTime';
 
 export const MIN_PAYMENT_LINK_TTL_SECONDS = 30;
 const MAX_ORDER_CODE_RETRIES = 5;
 
 export type PaymentBookingWithSeats = Prisma.PhieuDatVeGetPayload<{
-  include: { ChiTietDatVes: { include: { GheSuatChieu: true } } };
+  include: { ChiTietDatVes: { include: { GheSuatChieu: { include: { SuatChieu: true } } } } };
 }>;
 
 export type PaymentLinkProvider = 'PAYOS' | 'VNPAY';
@@ -110,7 +111,11 @@ const findBookingInScopeTx = async (
     include: {
       ChiTietDatVes: {
         include: {
-          GheSuatChieu: true,
+          GheSuatChieu: {
+            include: {
+              SuatChieu: true,
+            },
+          },
         },
       },
     },
@@ -226,6 +231,22 @@ export const reservePaymentAttemptTx = async (
       }
 
       const now = new Date();
+      if (booking.ChiTietDatVes.length === 0) {
+        throw new BadRequestError('Phiếu đặt vé không chứa thông tin suất chiếu hợp lệ.');
+      }
+      for (const detail of booking.ChiTietDatVes) {
+        const showtime = detail.GheSuatChieu.SuatChieu;
+        if (!showtime) {
+          throw new BadRequestError('Phiếu đặt vé không chứa thông tin suất chiếu hợp lệ.');
+        }
+        if (!showtime.KhaDung) {
+          throw new BadRequestError('Suất chiếu đã bị tạm khóa, không thể thanh toán.');
+        }
+        if (combineShowtimeDateTime(showtime.NgayChieu, showtime.GioChieu) <= now) {
+          throw new BadRequestError('Suất chiếu đã bắt đầu, không thể tiếp tục thanh toán.');
+        }
+      }
+
       const expectedHolderId =
         scope.type === 'CUSTOMER' ? scope.maTaiKhoan : scope.adminAccountId;
       const seatsAreHeld =

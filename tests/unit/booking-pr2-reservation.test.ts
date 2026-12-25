@@ -3,6 +3,9 @@ import { toCinemaWallClockDate } from '../../src/utils/showtimeDateTime';
 
 const mockTx = {
   $queryRaw: jest.fn(),
+  suatChieu: {
+    findUnique: jest.fn(),
+  },
   gheSuatChieu: {
     findMany: jest.fn(),
     updateMany: jest.fn(),
@@ -135,6 +138,20 @@ describe('PR B2 unit tests: validators, Seat Gap Rule, idempotency, and cancella
     mockLockSeatsForUpdate.mockImplementation(async (_tx, ids: string[]) => [...ids].sort());
     mockOperationalSettingsGet.mockResolvedValue({ ThoiGianGiuGhePhut: 10 });
     mockFindCustomerByAccountId.mockResolvedValue({ MaKhachHang: 'cust-1' });
+    mockTx.suatChieu.findUnique.mockResolvedValue({
+      MaSuatChieu: 'sc-1',
+      KhaDung: true,
+      NgayChieu: futureShowtime,
+      GioChieu: futureShowtime,
+    });
+    mockTx.$queryRaw.mockResolvedValue([
+      {
+        MaSuatChieu: 'sc-1',
+        KhaDung: true,
+        NgayChieu: futureShowtime,
+        GioChieu: futureShowtime,
+      },
+    ]);
   });
 
   describe('datve.validator', () => {
@@ -602,13 +619,13 @@ describe('PR B2 unit tests: validators, Seat Gap Rule, idempotency, and cancella
             MaGheSuatChieu: 'seat-1',
             GiaVe: new Prisma.Decimal(85000),
             Ghe: { ViTriDay: 'A', ViTriCot: 1, DoRongCot: 1 },
-            SuatChieu: { NgayChieu: futureShowtime, GioChieu: futureShowtime },
+            SuatChieu: { KhaDung: true, NgayChieu: futureShowtime, GioChieu: futureShowtime },
           },
           {
             MaGheSuatChieu: 'seat-2',
             GiaVe: new Prisma.Decimal(85000),
             Ghe: { ViTriDay: 'A', ViTriCot: 2, DoRongCot: 1 },
-            SuatChieu: { NgayChieu: futureShowtime, GioChieu: futureShowtime },
+            SuatChieu: { KhaDung: true, NgayChieu: futureShowtime, GioChieu: futureShowtime },
           },
         ]);
 
@@ -653,7 +670,7 @@ describe('PR B2 unit tests: validators, Seat Gap Rule, idempotency, and cancella
           {
             MaGheSuatChieu: 'seat-1',
             GheSuatChieu: {
-              SuatChieu: { NgayChieu: futureShowtime, GioChieu: futureShowtime },
+              SuatChieu: { KhaDung: true, NgayChieu: futureShowtime, GioChieu: futureShowtime },
             },
           },
         ],
@@ -739,7 +756,7 @@ describe('PR B2 unit tests: validators, Seat Gap Rule, idempotency, and cancella
             MaGheSuatChieu: 'seat-1',
             GiaVe: new Prisma.Decimal(80000),
             Ghe: { ViTriDay: 'A', ViTriCot: 1, DoRongCot: 1 },
-            SuatChieu: { NgayChieu: futureShowtime, GioChieu: futureShowtime },
+            SuatChieu: { KhaDung: true, NgayChieu: futureShowtime, GioChieu: futureShowtime },
           },
         ]);
       mockTx.gheSuatChieu.updateMany.mockResolvedValue({ count: 1 });
