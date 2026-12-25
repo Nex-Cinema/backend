@@ -46,6 +46,7 @@ export const getLichSuGiaoDich = async (
       MaPhieuDat: p.MaPhieuDat,
       TongTien: Number(p.TongTien),
       TrangThai: p.TrangThai,
+      HetHanLuc: p.HetHanLuc ?? null,
       NgayTao: p.NgayTao,
       SoLuongVe: p.ChiTietDatVes.length,
       Phim: phimInfo,
@@ -95,6 +96,7 @@ export const getChiTietLichSu = async (maPhieuDat: string, maTaiKhoan: string) =
     ThoiGianCheckIn: booking.ThoiGianCheckIn,
     TongTien: Number(booking.TongTien),
     TrangThai: booking.TrangThai,
+    HetHanLuc: booking.HetHanLuc ?? null,
     NgayTao: booking.NgayTao,
     ChiTietDatVes: booking.ChiTietDatVes.map((ct) => {
       const gsc = ct.GheSuatChieu;
