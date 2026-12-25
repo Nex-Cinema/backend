@@ -6,6 +6,7 @@ import {
   ToggleSeatMaintenanceInput,
   UpdateSuatChieuInput,
 } from './suatchieu.validator';
+import { seatRevision, waitForSeatChange } from '../../../shared/seatUpdates';
 import { asyncHandler } from '../../../utils/asyncHandler';
 
 const parseShowtimeListFilters = (query: Request['query'], includeLockMetadata: boolean) => {
@@ -72,9 +73,25 @@ export const getDanhSachGheSuatChieu = asyncHandler(async (req: Request, res: Re
  */
 export const getSeatMap = asyncHandler(async (req: Request, res: Response) => {
   const { maSuatChieu } = req.params as { maSuatChieu: string };
-  const seatMap = await suatChieuService.getSeatMap(maSuatChieu);
+  const after = req.query.after;
+  if (typeof after === 'string' && /^\d{1,10}$/.test(after)) {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    res.once('close', abort);
+    try {
+      await waitForSeatChange(maSuatChieu, Number(after), req.ip || 'unknown', controller.signal);
+      if (controller.signal.aborted) return;
+    } finally {
+      res.off('close', abort);
+    }
+  }
 
-  return sendSuccess(res, 'Lấy sơ đồ ghế thành công', seatMap);
+  // Read the revision first. A commit during the database read will then
+  // invalidate this snapshot on the next request instead of going unnoticed.
+  const PhienBan = seatRevision(maSuatChieu);
+  const seatMap = await suatChieuService.getSeatMap(maSuatChieu);
+  res.set('Cache-Control', 'no-store');
+  return sendSuccess(res, 'Lấy sơ đồ ghế thành công', { ...seatMap, PhienBan });
 });
 
 /**

@@ -6,9 +6,21 @@ import {
 } from './lichsu.repository';
 import { BadRequestError, NotFoundError } from '../../../utils/errors';
 import { BookingHistoryQueryInput } from './lichsu.validator';
+import { REFUND_CUTOFF_MINUTES } from '../../../shared/booking.constants';
+import { milliseconds } from '../../../shared/time';
+import { combineShowtimeDateTime } from '../../../utils/showtimeDateTime';
 import { formatSeatLabel } from '../../../utils/seatPricing';
 
 const { findCustomerByAccountId } = identityQueries;
+
+const refundDeadline = (show?: { NgayChieu: Date; GioChieu: Date }) => show
+  ? new Date(combineShowtimeDateTime(show.NgayChieu, show.GioChieu).getTime() - milliseconds.minutes(REFUND_CUTOFF_MINUTES))
+  : null;
+
+// Only the development simulator issues cash references with this shape.
+// This label is for presentation and never determines payment or admission.
+const simulated = (transactions: { PhuongThuc: string; MaGiaoDichNgoai: string | null }[]) =>
+  transactions.some(tx => tx.PhuongThuc === 'TIEN_MAT' && /^REF_\d{13}_\d{4}$/.test(tx.MaGiaoDichNgoai ?? ''));
 
 /**
  * Retrieve transaction/booking history list for the customer
@@ -35,7 +47,12 @@ export const getLichSuGiaoDich = async (
     const suatChieu = firstDetail?.GheSuatChieu?.SuatChieu;
     const phimInfo = suatChieu
       ? {
+          MaPhim: suatChieu.Phim.MaPhim,
           TenPhim: suatChieu.Phim.TenPhim,
+          ThoiLuong: suatChieu.Phim.ThoiLuong,
+          HinhAnh: suatChieu.Phim.HinhAnh,
+          MaSuatChieu: suatChieu.MaSuatChieu,
+          KhaDung: suatChieu.KhaDung,
           NgayChieu: suatChieu.NgayChieu,
           GioChieu: suatChieu.GioChieu,
           TenPhong: suatChieu.PhongChieu.TenPhong,
@@ -48,7 +65,14 @@ export const getLichSuGiaoDich = async (
       TrangThai: p.TrangThai,
       HetHanLuc: p.HetHanLuc ?? null,
       NgayTao: p.NgayTao,
+      DaCheckIn: p.DaCheckIn,
+      GiaLap: simulated(p.GiaoDichs),
+      HanHuyVe: refundDeadline(suatChieu),
       SoLuongVe: p.ChiTietDatVes.length,
+      SoLuongKhach: p.ChiTietDatVes.reduce((sum, ct) => sum + ct.GheSuatChieu.Ghe.SucChua, 0),
+      DanhSachGhe: p.ChiTietDatVes.map(({ GheSuatChieu: { Ghe: seat } }) =>
+        formatSeatLabel(seat.ViTriDay, seat.ViTriCot, seat.DoRongCot),
+      ),
       Phim: phimInfo,
       GiaoDichs: p.GiaoDichs.map((gd) => ({
         MaGiaoDich: gd.MaGiaoDich,
@@ -93,6 +117,8 @@ export const getChiTietLichSu = async (maPhieuDat: string, maTaiKhoan: string) =
         ? `QR_${booking.MaPhieuDat}`
         : null,
     DaCheckIn: booking.DaCheckIn,
+    GiaLap: simulated(booking.GiaoDichs),
+    HanHuyVe: refundDeadline(booking.ChiTietDatVes[0]?.GheSuatChieu?.SuatChieu),
     ThoiGianCheckIn: booking.ThoiGianCheckIn,
     TongTien: Number(booking.TongTien),
     TrangThai: booking.TrangThai,
@@ -114,12 +140,14 @@ export const getChiTietLichSu = async (maPhieuDat: string, maTaiKhoan: string) =
         },
         SuatChieu: {
           MaSuatChieu: gsc.SuatChieu.MaSuatChieu,
+          KhaDung: gsc.SuatChieu.KhaDung,
           NgayChieu: gsc.SuatChieu.NgayChieu,
           GioChieu: gsc.SuatChieu.GioChieu,
           Phim: {
             MaPhim: gsc.SuatChieu.Phim.MaPhim,
             TenPhim: gsc.SuatChieu.Phim.TenPhim,
             ThoiLuong: gsc.SuatChieu.Phim.ThoiLuong,
+            HinhAnh: gsc.SuatChieu.Phim.HinhAnh,
             GioiHanTuoi: gsc.SuatChieu.Phim.GioiHanTuoi,
           },
           PhongChieu: {

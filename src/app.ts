@@ -4,11 +4,13 @@ import helmet from 'helmet';
 import morgan from 'morgan';
 import cookieParser from 'cookie-parser';
 import { env } from './config/env';
+import { trustedProxies } from './config/trustedProxies';
 import router from './routes';
 import { errorMiddleware } from './middlewares/error.middleware';
 import { notFoundMiddleware } from './middlewares/not-found.middleware';
 
 const app = express();
+app.set('trust proxy', trustedProxies(process.env.TRUSTED_PROXY_CIDRS));
 
 // ========================
 // Security Middlewares

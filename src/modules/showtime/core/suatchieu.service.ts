@@ -544,7 +544,7 @@ interface SeatMapRowData {
   _row: string;
 }
 
-const resolveShowtimeSeatStatus = (
+export const resolveShowtimeSeatStatus = (
   gsc: {
     TrangThai: TrangThaiGheSuatChieu;
     KhaDung: boolean;

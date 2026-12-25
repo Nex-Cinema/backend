@@ -202,6 +202,7 @@ export const phimParamSchema = z.object({
 // ========================
 export const phimQuerySchema = z.object({
   keyword: z.string().optional(),
+  conChieuTuNgay: z.string().date().transform(val => new Date(val)).optional(),
   theLoai: z.string().optional(),
   gioiHanTuoi: z.enum(GIOI_HAN_TUOI).optional(),
   tuNgayKhoiChieu: z

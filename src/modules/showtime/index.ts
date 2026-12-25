@@ -13,3 +13,6 @@ export const seatHoldOperations = {
   releaseExpiredHolds,
   lockSeatsForUpdate,
 };
+
+export { upcomingShows, availableInventory } from './core/ticketInventory';
+export type { TicketShow, TicketSeat } from './core/ticketInventory';

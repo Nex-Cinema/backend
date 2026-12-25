@@ -2,11 +2,14 @@
 
 REST API for an online cinema booking system. It supports movie browsing, showtime management, seat booking, online payment, refunds, and admin reports.
 
+See [Nex AI setup and API](ai/README.md) to enable the optional Vietnamese speech and semantic search worker. Text ticket planning also works with just the database.
+
 ## Main features
 
 - Login and account management for `ADMIN` and `CUSTOMER`
 - Movie, cinema room, seat, and showtime management
-- Seat hold, ticket booking, cancellation, and booking history
+- Live seat availability, seat hold, ticket booking, cancellation, and booking history
+- Read-only ticket recommendations with group seat selection, comparisons and spoken replies
 - PayOS and VNPay payment flows
 - Booking QR check-in for cinema admission
 - Transaction, refund, report, and operation setting management
@@ -29,6 +32,8 @@ npm install
 ```
 
 Copy `.env.example` to `.env`, then update the database, JWT, email, and payment settings.
+
+**Use the following initialization commands only on a new, disposable development database.** The seed script deletes existing records. For a configured workspace with existing data, just run `npm run dev`. Set `SEED_DEMO_DATA_ON_START=false` to skip automatic demo fixtures.
 
 ```bash
 npm run prisma:generate

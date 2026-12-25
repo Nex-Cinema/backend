@@ -14,3 +14,5 @@ export type {
   IBookingDomainService,
 } from './bookingDomain.types';
 export { bookingDomainService, emitSeatStatusChanged } from './bookingDomain.service';
+
+export { default as assistantRouter } from './assistant/routes';

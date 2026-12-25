@@ -1,5 +1,6 @@
 import type { Server as HttpServer } from 'http';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
+import { hasSeatWaiters, seatsChanged } from '../shared/seatUpdates';
 import { env } from '../config/env';
 import prisma from '../config/prisma';
 
@@ -177,9 +178,11 @@ export const emitSeatStatusChanged = (
   maSuatChieu: string,
   seatIds: string[],
 ): void => {
-  if (!ioInstance || !maSuatChieu || seatIds.length === 0) {
-    return;
-  }
+  if (!maSuatChieu || seatIds.length === 0) return;
+  // The HTTP fallback and Socket.IO share the same post-commit event.
+  // A waiting HTTP client refetches the map without a second delta query.
+  seatsChanged(maSuatChieu);
+  if (!ioInstance) return;
 
   const uniqueSeatIds = Array.from(new Set(seatIds));
   const roomName = getShowtimeRoomName(maSuatChieu);
@@ -216,7 +219,7 @@ export const emitSeatStatusChanged = (
  * Tra cứu các ghế thuộc một phiếu đặt vé (sau khi transaction đã commit) để phát realtime.
  */
 export const emitSeatStatusChangedByBooking = async (maPhieuDat: string): Promise<void> => {
-  if (!ioInstance || !maPhieuDat || ioInstance.engine.clientsCount === 0) {
+  if (!maPhieuDat || (!ioInstance?.engine.clientsCount && !hasSeatWaiters())) {
     return;
   }
 
@@ -251,7 +254,7 @@ export const emitSeatStatusChangedByBooking = async (maPhieuDat: string): Promis
  * Dùng cho luồng nhả ghế hết hạn toàn cục.
  */
 export const emitSeatStatusChangedByIds = async (seatIds: string[]): Promise<void> => {
-  if (!ioInstance || seatIds.length === 0 || ioInstance.engine.clientsCount === 0) {
+  if (seatIds.length === 0 || (!ioInstance?.engine.clientsCount && !hasSeatWaiters())) {
     return;
   }
 
@@ -273,6 +276,8 @@ export const emitSeatStatusChangedByIds = async (seatIds: string[]): Promise<voi
     }
 
     for (const [maSuatChieu, seats] of grouped.entries()) {
+      seatsChanged(maSuatChieu);
+      if (!ioInstance) continue;
       const roomName = getShowtimeRoomName(maSuatChieu);
       if ((ioInstance.sockets.adapter.rooms.get(roomName)?.size ?? 0) === 0) {
         continue;

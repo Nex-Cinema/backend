@@ -142,7 +142,13 @@ describe('💳 Customer History, Reviews, and Refund Requests Integration Tests'
 
       expect(res1.status).toBe(200);
       expect(res1.body.data).toHaveLength(1);
-      expect(res1.body.data[0].MaPhieuDat).toBe(booking.MaPhieuDat);
+      expect(res1.body.data[0]).toMatchObject({
+        MaPhieuDat: booking.MaPhieuDat,
+        DaCheckIn: false, SoLuongVe: 1, SoLuongKhach: 1,
+        Phim: { MaPhim: movie.MaPhim, TenPhim: 'History Phim', ThoiLuong: 120 },
+      });
+      expect(res1.body.data[0].DanhSachGhe).toHaveLength(1);
+      expect(res1.body.data[0]).not.toHaveProperty('QRPayload');
 
       // Customer 2 calls GET /lich-su-giao-dich -> should be empty
       const res2 = await request(app)
