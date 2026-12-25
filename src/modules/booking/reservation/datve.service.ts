@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import prisma from '../../../config/prisma';
+import { MAX_SEATS_PER_BOOKING } from '../../../shared/booking.constants';
 import { milliseconds } from '../../../shared/time';
 import { BadRequestError, ConflictError, NotFoundError } from '../../../utils/errors';
 import { formatSeatLabel } from '../../../utils/seatPricing';
@@ -207,6 +208,18 @@ const validateShowtimeOpenForHold = async (maSuatChieu: string, now: Date): Prom
   }
 };
 
+const assertWithinBookingCapacity = (capacities: Array<number | undefined>): void => {
+  const totalCapacity = capacities.reduce<number>(
+    (total, value) => total + Math.max(1, Number(value) || 1),
+    0,
+  );
+  if (totalCapacity > MAX_SEATS_PER_BOOKING) {
+    throw new BadRequestError(
+      `Mỗi lần đặt chỉ được chọn tối đa ${MAX_SEATS_PER_BOOKING} chỗ ngồi (ghế đôi tính 2 chỗ).`,
+    );
+  }
+};
+
 const holdSeatsWithGapCheckTx = async (
   tx: Prisma.TransactionClient,
   params: {
@@ -228,6 +241,7 @@ const holdSeatsWithGapCheckTx = async (
     throw new BadRequestError('Một hoặc nhiều ghế đã được đặt hoặc đang được giữ bởi người khác.');
   }
 
+  assertWithinBookingCapacity(sortedSeatIds.map((id) => rowSeatMap.get(id)?.sucChua));
   validateNoSingleSeatGap(rowSeats, { selectedSeatIds: sortedSeatIds, maTaiKhoan, now });
   await holdSeats(tx, maSuatChieu, maTaiKhoan, sortedSeatIds, expireAt, now);
 
@@ -328,6 +342,8 @@ const loadValidatedHeldSeatsForSimulation = async (
   if (heldSeats.length !== sortedSeatIds.length) {
     throw new BadRequestError('Một hoặc nhiều ghế đã hết hạn giữ hoặc không thuộc quyền sở hữu của bạn.');
   }
+
+  assertWithinBookingCapacity(heldSeats.map((seat) => seat.Ghe.SucChua));
 
   const sc = heldSeats[0].SuatChieu;
   if (combineShowtimeDateTime(sc.NgayChieu, sc.GioChieu) <= now) {
@@ -446,6 +462,8 @@ const validateSeatsAndPriceForPendingTx = async (
   if (heldSeats.length !== sortedSeatIds.length) {
     throw new BadRequestError('Một hoặc nhiều ghế đã hết hạn giữ hoặc không thuộc quyền sở hữu của bạn.');
   }
+
+  assertWithinBookingCapacity(heldSeats.map((seat) => seat.Ghe.SucChua));
 
   const sc = heldSeats[0].SuatChieu;
   if (combineShowtimeDateTime(sc.NgayChieu, sc.GioChieu) <= now) {

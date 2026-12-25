@@ -384,7 +384,29 @@ describe('Seat Maintenance (BAO_TRI / Blocked) unit tests', () => {
           maTaiKhoan: 'acc-1',
           now,
         }),
-      ).toThrow('B4');
+      ).not.toThrow();
+
+      const rowWithThreeAfterMaintenance = [
+        ...rowWithMaintenance,
+        {
+          maGheSuatChieu: 'B5',
+          viTriDay: 'B',
+          viTriCot: 5,
+          doRongCot: 1,
+          khaDung: true,
+          trangThai: TrangThaiGheSuatChieu.TRONG,
+          maTaiKhoanGiu: null,
+          thoiGianGiuGhe: null,
+        },
+      ];
+
+      expect(() =>
+        validateNoSingleSeatGap(rowWithThreeAfterMaintenance, {
+          selectedSeatIds: ['B4'],
+          maTaiKhoan: 'acc-1',
+          now,
+        }),
+      ).toThrow('B3');
     });
 
     it('rejects BAO_TRI or room-disabled seats in createCounterSale', async () => {
