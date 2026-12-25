@@ -3,6 +3,15 @@ import { toCinemaWallClockDate } from '../../src/utils/showtimeDateTime';
 
 const mockTx = {
   $queryRaw: jest.fn(),
+  phim: {
+    findUnique: jest.fn(),
+  },
+  phongChieu: {
+    findUnique: jest.fn(),
+  },
+  loaiNgay: {
+    findUnique: jest.fn(),
+  },
   suatChieu: {
     findUnique: jest.fn(),
     create: jest.fn(),
@@ -119,6 +128,9 @@ describe('Showtime scheduling hardening (NC-02, NC-03, NC-05, NC-07)', () => {
     mockPrisma.phim.findUnique.mockResolvedValue(activeMovie);
     mockPrisma.phongChieu.findUnique.mockResolvedValue(activeRoom);
     mockPrisma.loaiNgay.findUnique.mockResolvedValue(activeDayType);
+    mockTx.phim.findUnique.mockImplementation(async (...args: unknown[]) => mockPrisma.phim.findUnique(...args));
+    mockTx.phongChieu.findUnique.mockImplementation(async (...args: unknown[]) => mockPrisma.phongChieu.findUnique(...args));
+    mockTx.loaiNgay.findUnique.mockImplementation(async (...args: unknown[]) => mockPrisma.loaiNgay.findUnique(...args));
     mockTx.$queryRaw.mockResolvedValue([{ MaPhong: 'room-b' }]);
     mockTx.suatChieu.findUnique.mockImplementation(async () => mockPrisma.suatChieu.findUnique());
     mockTx.suatChieu.findMany.mockResolvedValue([]);
@@ -357,5 +369,46 @@ describe('Showtime scheduling hardening (NC-02, NC-03, NC-05, NC-07)', () => {
     expect(publicList).toHaveLength(1);
     expect(publicList[0].SoVeHieuLuc).toBeUndefined();
     expect(mockPrisma.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('uses ReadCommitted and re-reads movie/room/dayType via tx during update (REV-01, REV-03)', async () => {
+    const existingSc = {
+      MaSuatChieu: 'sc-1',
+      MaPhim: 'movie-1',
+      MaPhong: 'room-b',
+      MaLoaiNgay: 'day-1',
+      NgayChieu: futureDate,
+      GioChieu: futureTime,
+      GiaVeGoc: new Prisma.Decimal(80000),
+      KhaDung: true,
+    };
+    mockPrisma.suatChieu.findUnique.mockResolvedValueOnce(existingSc);
+    mockTx.suatChieu.findUnique.mockResolvedValueOnce(existingSc);
+    mockTx.phim.findUnique.mockResolvedValueOnce({ ...activeMovie, ThoiLuong: 150 });
+    mockTx.phongChieu.findUnique.mockResolvedValueOnce({
+      ...activeRoom,
+      LoaiPhong: { PhuThu: new Prisma.Decimal(15000) },
+    });
+    mockTx.loaiNgay.findUnique.mockResolvedValueOnce({
+      ...activeDayType,
+      PhuThu: new Prisma.Decimal(10000),
+    });
+    mockTx.gheSuatChieu.findMany.mockResolvedValueOnce([
+      {
+        MaGheSuatChieu: 'gsc-1',
+        Ghe: { SucChua: 1, LoaiGhe: { PhuThu: new Prisma.Decimal(5000) } },
+      },
+    ]);
+
+    await updateSuatChieuService('sc-1', { GiaVeGoc: 80000, MaLoaiNgay: 'day-2' });
+    expect(mockPrisma.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({ isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted }),
+    );
+    expect(mockTx.phim.findUnique).toHaveBeenCalledWith({ where: { MaPhim: 'movie-1' } });
+    expect(mockTx.gheSuatChieu.update).toHaveBeenCalledWith({
+      where: { MaGheSuatChieu: 'gsc-1' },
+      data: { GiaVe: 110000 }, // 80k base + 15k room + 10k day + 5k seat
+    });
   });
 });

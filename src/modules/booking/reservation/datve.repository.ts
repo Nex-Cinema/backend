@@ -1,6 +1,7 @@
 import prisma from '../../../config/prisma';
 import { PhuongThucThanhToan, Prisma } from '@prisma/client';
 import { BadRequestError } from '../../../utils/errors';
+import { combineShowtimeDateTime } from '../../../utils/showtimeDateTime';
 import { seatHoldOperations } from '../../showtime';
 import type { RowSeatSnapshot } from './seatGap';
 
@@ -205,6 +206,17 @@ const claimHeldSeatsForPaidBookingTx = async (
 ): Promise<void> => {
   await lockSeatsForUpdate(tx, sortedSeatIds, maSuatChieu);
 
+  const sc = await tx.suatChieu.findUnique({
+    where: { MaSuatChieu: maSuatChieu },
+    select: { KhaDung: true, NgayChieu: true, GioChieu: true },
+  });
+  if (!sc || !sc.KhaDung) {
+    throw new BadRequestError('Suất chiếu đã bị tạm khóa, không thể thực hiện thanh toán.');
+  }
+  if (combineShowtimeDateTime(sc.NgayChieu, sc.GioChieu) <= now) {
+    throw new BadRequestError('Suất chiếu đã bắt đầu, không thể thực hiện thanh toán.');
+  }
+
   const updateResult = await tx.gheSuatChieu.updateMany({
     where: {
       MaSuatChieu: maSuatChieu,
@@ -241,41 +253,44 @@ export const createPaidBookingTransaction = async (
   const now = new Date();
   const sortedSeatIds = sortUniqueIds(seatIds);
 
-  return prisma.$transaction(async (tx) => {
-    await claimHeldSeatsForPaidBookingTx(tx, maSuatChieu, sortedSeatIds, maTaiKhoan, now);
+  return prisma.$transaction(
+    async (tx) => {
+      await claimHeldSeatsForPaidBookingTx(tx, maSuatChieu, sortedSeatIds, maTaiKhoan, now);
 
-    const phieuDatVe = await tx.phieuDatVe.create({
-      data: {
-        MaKhachHang: maKhachHang,
-        TongTien: tongTien,
-        TrangThai: 'DA_THANH_TOAN',
-        KhaDung: true,
-      },
-    });
+      const phieuDatVe = await tx.phieuDatVe.create({
+        data: {
+          MaKhachHang: maKhachHang,
+          TongTien: tongTien,
+          TrangThai: 'DA_THANH_TOAN',
+          KhaDung: true,
+        },
+      });
 
-    await tx.chiTietDatVe.createMany({
-      data: seatPrices.map((sp) => ({
-        MaPhieuDat: phieuDatVe.MaPhieuDat,
-        MaGheSuatChieu: sp.maGheSuatChieu,
-        GiaVe: sp.price,
-        KhaDung: true,
-      })),
-    });
+      await tx.chiTietDatVe.createMany({
+        data: seatPrices.map((sp) => ({
+          MaPhieuDat: phieuDatVe.MaPhieuDat,
+          MaGheSuatChieu: sp.maGheSuatChieu,
+          GiaVe: sp.price,
+          KhaDung: true,
+        })),
+      });
 
-    const giaoDich = await tx.giaoDich.create({
-      data: {
-        MaPhieuDat: phieuDatVe.MaPhieuDat,
-        PhuongThuc: phuongThuc,
-        SoTien: tongTien,
-        TrangThai: 'THANH_CONG',
-        MaGiaoDichNgoai: maThamChieuDoiTac,
-        NgayGiaoDich: now,
-        KhaDung: true,
-      },
-    });
+      const giaoDich = await tx.giaoDich.create({
+        data: {
+          MaPhieuDat: phieuDatVe.MaPhieuDat,
+          PhuongThuc: phuongThuc,
+          SoTien: tongTien,
+          TrangThai: 'THANH_CONG',
+          MaGiaoDichNgoai: maThamChieuDoiTac,
+          NgayGiaoDich: now,
+          KhaDung: true,
+        },
+      });
 
-    return { phieuDatVe, giaoDich };
-  });
+      return { phieuDatVe, giaoDich };
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+  );
 };
 
 /**
@@ -382,34 +397,37 @@ export const cancelBooking = async (
 ): Promise<void> => {
   const sortedSeatIds = sortUniqueIds(seatIds);
 
-  await prisma.$transaction(async (tx) => {
-    await lockBookingTransactionsAndHeaders(tx, [maPhieuDat]);
-    await lockSeatsForUpdate(tx, sortedSeatIds);
+  await prisma.$transaction(
+    async (tx) => {
+      await lockBookingTransactionsAndHeaders(tx, [maPhieuDat]);
+      await lockSeatsForUpdate(tx, sortedSeatIds);
 
-    const updatedBooking = await tx.phieuDatVe.updateMany({
-      where: { MaPhieuDat: maPhieuDat, TrangThai: 'CHO_THANH_TOAN' },
-      data: { TrangThai: 'DA_HUY' },
-    });
-    if (updatedBooking.count !== 1) {
-      throw new BadRequestError('Trạng thái phiếu đặt vé không hợp lệ để thực hiện hủy.');
-    }
-
-    await tx.giaoDich.updateMany({
-      where: { MaPhieuDat: maPhieuDat, TrangThai: 'CHO_XU_LY' },
-      data: { TrangThai: 'THAT_BAI' },
-    });
-
-    if (sortedSeatIds.length > 0) {
-      await tx.gheSuatChieu.updateMany({
-        where: {
-          MaGheSuatChieu: { in: sortedSeatIds },
-          TrangThai: 'DANG_GIU',
-          MaTaiKhoanGiu: maTaiKhoan,
-        },
-        data: { TrangThai: 'TRONG', ThoiGianGiuGhe: null, MaTaiKhoanGiu: null },
+      const updatedBooking = await tx.phieuDatVe.updateMany({
+        where: { MaPhieuDat: maPhieuDat, TrangThai: 'CHO_THANH_TOAN' },
+        data: { TrangThai: 'DA_HUY' },
       });
-    }
-  });
+      if (updatedBooking.count !== 1) {
+        throw new BadRequestError('Trạng thái phiếu đặt vé không hợp lệ để thực hiện hủy.');
+      }
+
+      await tx.giaoDich.updateMany({
+        where: { MaPhieuDat: maPhieuDat, TrangThai: 'CHO_XU_LY' },
+        data: { TrangThai: 'THAT_BAI' },
+      });
+
+      if (sortedSeatIds.length > 0) {
+        await tx.gheSuatChieu.updateMany({
+          where: {
+            MaGheSuatChieu: { in: sortedSeatIds },
+            TrangThai: 'DANG_GIU',
+            MaTaiKhoanGiu: maTaiKhoan,
+          },
+          data: { TrangThai: 'TRONG', ThoiGianGiuGhe: null, MaTaiKhoanGiu: null },
+        });
+      }
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+  );
 };
 
 /**

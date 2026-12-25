@@ -30,12 +30,12 @@ describe('Booking QR admission', () => {
     customerId = customer.MaKhachHang;
     adminToken = await loginAndGetToken(app, 'admission_admin');
     customerToken = await loginAndGetToken(app, 'admission_customer');
-  });
+  }, 30000);
 
   afterAll(async () => {
     await cleanupTestData();
     await prisma.$disconnect();
-  });
+  }, 30000);
 
   const createPaidBooking = async (
     startOffsetMinutes = 10,
