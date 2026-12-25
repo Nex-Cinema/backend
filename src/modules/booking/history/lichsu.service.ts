@@ -52,6 +52,7 @@ export const getLichSuGiaoDich = async (
           ThoiLuong: suatChieu.Phim.ThoiLuong,
           HinhAnh: suatChieu.Phim.HinhAnh,
           MaSuatChieu: suatChieu.MaSuatChieu,
+          KhaDung: suatChieu.KhaDung,
           NgayChieu: suatChieu.NgayChieu,
           GioChieu: suatChieu.GioChieu,
           TenPhong: suatChieu.PhongChieu.TenPhong,
@@ -139,6 +140,7 @@ export const getChiTietLichSu = async (maPhieuDat: string, maTaiKhoan: string) =
         },
         SuatChieu: {
           MaSuatChieu: gsc.SuatChieu.MaSuatChieu,
+          KhaDung: gsc.SuatChieu.KhaDung,
           NgayChieu: gsc.SuatChieu.NgayChieu,
           GioChieu: gsc.SuatChieu.GioChieu,
           Phim: {

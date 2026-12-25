@@ -152,8 +152,10 @@ describe('Reporting timezone/dedup (NC-04) & history expiry (NC-11)', () => {
         ChiTietDatVes: [
           {
             GheSuatChieu: {
+              Ghe: { ViTriDay: 'AA', ViTriCot: 1, DoRongCot: 2, SucChua: 2 },
               SuatChieu: {
                 MaSuatChieu: 'sc-1',
+                KhaDung: false,
                 NgayChieu: new Date('2026-12-26T00:00:00.000Z'),
                 GioChieu: new Date('1970-01-01T19:00:00.000Z'),
                 Phim: { TenPhim: 'Dune' },
@@ -177,7 +179,9 @@ describe('Reporting timezone/dedup (NC-04) & history expiry (NC-11)', () => {
     mockCountBookingHistoryByCustomer.mockResolvedValue(1);
 
     const listRes = await getLichSuGiaoDich('acc-1', { page: 1, limit: 10 });
-    expect(listRes.items[0].HetHanLuc).toEqual(expiry);
+    expect(listRes.items[0]).toMatchObject({
+      HetHanLuc: expiry, SoLuongVe: 1, SoLuongKhach: 2, DanhSachGhe: ['AA1–AA2'], Phim: { KhaDung: false },
+    });
 
     mockFindBookingDetailByCustomer.mockResolvedValue({
       MaPhieuDat: 'b-pending',
