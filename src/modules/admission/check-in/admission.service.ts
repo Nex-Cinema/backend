@@ -96,7 +96,7 @@ export const checkInBooking = async (input: CheckInBookingInput) => {
     (sum, detail) => sum + Math.max(1, detail.GheSuatChieu.Ghe?.SucChua ?? 1),
     0,
   );
-  const totalSeats = booking._count.ChiTietDatVes;
+  const totalSeats = booking.ChiTietDatVes.length;
 
   return {
     MaPhieuDat: booking.MaPhieuDat,

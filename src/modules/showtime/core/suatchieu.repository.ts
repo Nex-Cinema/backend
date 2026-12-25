@@ -6,6 +6,7 @@ export interface SuatChieuFilters {
   maPhong?: string;
   ngayChieu?: Date;
   khaDung?: boolean;
+  includeLockMetadata?: boolean;
 }
 
 /**
@@ -70,39 +71,32 @@ export const findSuatChieus = async (filters: SuatChieuFilters): Promise<any[]> 
     ],
   });
 
-  if (showtimes.length === 0) {
-    return [];
+  if (showtimes.length === 0 || !filters.includeLockMetadata) {
+    return showtimes;
   }
 
   const showtimeIds = showtimes.map((sc) => sc.MaSuatChieu);
   const now = new Date();
-  const [activeDetails, historyDetails, activeHoldGroups] = await Promise.all([
-    prisma.chiTietDatVe.findMany({
-      where: {
-        GheSuatChieu: { MaSuatChieu: { in: showtimeIds } },
-        PhieuDatVe: {
-          KhaDung: true,
-          OR: [
-            { TrangThai: { in: ['DA_THANH_TOAN', 'CHO_HOAN_TIEN'] } },
-            {
-              TrangThai: 'CHO_THANH_TOAN',
-              OR: [{ HetHanLuc: null }, { HetHanLuc: { gt: now } }],
-            },
-          ],
-        },
-      },
-      select: {
-        GheSuatChieu: { select: { MaSuatChieu: true } },
-      },
-    }),
-    prisma.chiTietDatVe.findMany({
-      where: {
-        GheSuatChieu: { MaSuatChieu: { in: showtimeIds } },
-      },
-      select: {
-        GheSuatChieu: { select: { MaSuatChieu: true } },
-      },
-    }),
+  const [activeTicketRows, historyRows, activeHoldGroups] = await Promise.all([
+    prisma.$queryRaw<Array<{ MaSuatChieu: string; cnt: bigint | number }>>`
+      SELECT gsc.MaSuatChieu, COUNT(*) AS cnt
+      FROM chi_tiet_dat_ve ct
+      INNER JOIN ghe_suat_chieu gsc ON gsc.MaGheSuatChieu = ct.MaGheSuatChieu
+      INNER JOIN phieu_dat_ve p ON p.MaPhieuDat = ct.MaPhieuDat
+      WHERE gsc.MaSuatChieu IN (${Prisma.join(showtimeIds)})
+        AND p.KhaDung = true
+        AND (
+          p.TrangThai IN ('DA_THANH_TOAN', 'CHO_HOAN_TIEN')
+          OR (p.TrangThai = 'CHO_THANH_TOAN' AND (p.HetHanLuc IS NULL OR p.HetHanLuc > ${now}))
+        )
+      GROUP BY gsc.MaSuatChieu
+    `,
+    prisma.$queryRaw<Array<{ MaSuatChieu: string }>>`
+      SELECT DISTINCT gsc.MaSuatChieu
+      FROM chi_tiet_dat_ve ct
+      INNER JOIN ghe_suat_chieu gsc ON gsc.MaGheSuatChieu = ct.MaGheSuatChieu
+      WHERE gsc.MaSuatChieu IN (${Prisma.join(showtimeIds)})
+    `,
     prisma.gheSuatChieu.groupBy({
       by: ['MaSuatChieu'],
       where: {
@@ -114,13 +108,10 @@ export const findSuatChieus = async (filters: SuatChieuFilters): Promise<any[]> 
     }),
   ]);
 
-  const activeTicketMap = new Map<string, number>();
-  for (const row of activeDetails) {
-    const id = row.GheSuatChieu.MaSuatChieu;
-    activeTicketMap.set(id, (activeTicketMap.get(id) ?? 0) + 1);
-  }
-
-  const historySet = new Set<string>(historyDetails.map((row) => row.GheSuatChieu.MaSuatChieu));
+  const activeTicketMap = new Map<string, number>(
+    activeTicketRows.map((row) => [row.MaSuatChieu, Number(row.cnt)]),
+  );
+  const historySet = new Set<string>(historyRows.map((row) => row.MaSuatChieu));
   const activeHoldMap = new Map<string, number>(
     activeHoldGroups.map((group) => [group.MaSuatChieu, group._count.MaGheSuatChieu]),
   );
@@ -169,6 +160,24 @@ export const lockRoomsForSchedulingTx = async (
     FROM phong_chieu
     WHERE MaPhong IN (${Prisma.join(sortedRoomIds)})
     ORDER BY MaPhong ASC
+    FOR UPDATE
+  `;
+};
+
+/**
+ * Lock all showtime seat rows in ascending order inside a transaction so
+ * admin updates/deletes serialize cleanly against concurrent customer seat holds.
+ * Always call after `lockRoomsForSchedulingTx` to keep lock ordering acyclic.
+ */
+export const lockAllShowtimeSeatsTx = async (
+  tx: Prisma.TransactionClient,
+  maSuatChieu: string,
+): Promise<void> => {
+  await tx.$queryRaw<Array<{ MaGheSuatChieu: string }>>`
+    SELECT MaGheSuatChieu
+    FROM ghe_suat_chieu
+    WHERE MaSuatChieu = ${maSuatChieu}
+    ORDER BY MaGheSuatChieu ASC
     FOR UPDATE
   `;
 };

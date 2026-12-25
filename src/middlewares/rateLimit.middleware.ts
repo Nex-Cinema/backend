@@ -36,7 +36,7 @@ export const createRateLimiter = (options: RateLimiterOptions): RateLimiterMiddl
         buckets.delete(key);
       }
     }
-  }, Math.max(options.windowMs, 60_000));
+  }, Math.min(Math.max(options.windowMs, 10_000), 60_000));
   cleanupTimer.unref?.();
 
   const middleware = ((req: Request, res: Response, next: NextFunction): void => {

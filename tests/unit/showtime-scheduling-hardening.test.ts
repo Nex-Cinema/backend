@@ -4,6 +4,7 @@ import { toCinemaWallClockDate } from '../../src/utils/showtimeDateTime';
 const mockTx = {
   $queryRaw: jest.fn(),
   suatChieu: {
+    findUnique: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
     delete: jest.fn(),
@@ -33,6 +34,7 @@ const mockPrisma = {
     findUnique: jest.fn(),
     findMany: jest.fn(),
   },
+  $queryRaw: jest.fn(),
   gheSuatChieu: {
     findMany: jest.fn(),
     count: jest.fn(),
@@ -59,10 +61,11 @@ jest.mock('../../src/realtime', () => ({
   emitSeatStatusChanged: jest.fn(),
 }));
 
-import { BadRequestError } from '../../src/utils/errors';
+import { BadRequestError, ConflictError } from '../../src/utils/errors';
 import {
   createSuatChieuService,
   deleteSuatChieuService,
+  getSuatChieus,
   updateSuatChieuService,
 } from '../../src/modules/showtime/core/suatchieu.service';
 
@@ -117,6 +120,7 @@ describe('Showtime scheduling hardening (NC-02, NC-03, NC-05, NC-07)', () => {
     mockPrisma.phongChieu.findUnique.mockResolvedValue(activeRoom);
     mockPrisma.loaiNgay.findUnique.mockResolvedValue(activeDayType);
     mockTx.$queryRaw.mockResolvedValue([{ MaPhong: 'room-b' }]);
+    mockTx.suatChieu.findUnique.mockImplementation(async () => mockPrisma.suatChieu.findUnique());
     mockTx.suatChieu.findMany.mockResolvedValue([]);
     mockPrisma.suatChieu.findMany.mockResolvedValue([]);
     mockTx.ghe.findMany.mockResolvedValue(activeSeats);
@@ -309,5 +313,49 @@ describe('Showtime scheduling hardening (NC-02, NC-03, NC-05, NC-07)', () => {
       .mockResolvedValueOnce(1)
       .mockResolvedValueOnce(1);
     await expect(deleteSuatChieuService('sc-1')).rejects.toThrow('đang có vé đặt hoặc ghế đang được giữ');
+  });
+
+  it('locks ghe_suat_chieu inside update/delete, detects stale MaPhong drift, and skips lock metadata on public list (NC-02, NC-03, NC-07)', async () => {
+    const existingSc = {
+      MaSuatChieu: 'sc-1',
+      MaPhim: 'movie-1',
+      MaPhong: 'room-b',
+      MaLoaiNgay: 'day-1',
+      NgayChieu: futureDate,
+      GioChieu: futureTime,
+      GiaVeGoc: new Prisma.Decimal(80000),
+      KhaDung: true,
+      Phim: activeMovie,
+      PhongChieu: activeRoom,
+      LoaiNgay: activeDayType,
+    };
+    mockPrisma.suatChieu.findUnique.mockResolvedValueOnce(existingSc);
+    mockTx.suatChieu.findUnique.mockResolvedValueOnce({ ...existingSc, MaPhong: 'room-c' });
+    await expect(updateSuatChieuService('sc-1', { GiaVeGoc: 90000 })).rejects.toThrow(ConflictError);
+
+    const callOrder: string[] = [];
+    mockPrisma.suatChieu.findUnique.mockResolvedValueOnce(existingSc);
+    mockTx.suatChieu.findUnique.mockResolvedValueOnce(existingSc);
+    mockTx.$queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+      const sql = strings.join(' ');
+      if (sql.includes('phong_chieu')) callOrder.push('lockRoom');
+      if (sql.includes('ghe_suat_chieu')) callOrder.push('lockSeats');
+      return [];
+    });
+    mockTx.chiTietDatVe.count.mockImplementation(async () => {
+      callOrder.push('countTickets');
+      return 0;
+    });
+    mockTx.gheSuatChieu.deleteMany.mockResolvedValueOnce({ count: 1 });
+    mockTx.suatChieu.delete.mockResolvedValueOnce(existingSc);
+    await deleteSuatChieuService('sc-1');
+    expect(callOrder.slice(0, 3)).toEqual(['lockRoom', 'lockSeats', 'countTickets']);
+
+    mockPrisma.suatChieu.findMany.mockResolvedValueOnce([existingSc]);
+    mockPrisma.$queryRaw.mockClear();
+    const publicList = await getSuatChieus({});
+    expect(publicList).toHaveLength(1);
+    expect(publicList[0].SoVeHieuLuc).toBeUndefined();
+    expect(mockPrisma.$queryRaw).not.toHaveBeenCalled();
   });
 });

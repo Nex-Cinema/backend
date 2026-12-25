@@ -28,13 +28,13 @@ export const authMiddleware = async (
     const decoded = verifyAccessToken(token);
     const account = await prisma.taiKhoan.findUnique({
       where: { MaTaiKhoan: decoded.maTaiKhoan },
-      select: { KhaDung: true },
+      select: { KhaDung: true, VaiTro: true },
     });
     if (!account || !account.KhaDung) {
       throw new UnauthorizedError('Tài khoản đã bị vô hiệu hóa');
     }
 
-    req.user = decoded;
+    req.user = { ...decoded, vaiTro: account.VaiTro ?? decoded.vaiTro };
 
     next();
   } catch (error) {
@@ -59,10 +59,10 @@ export const optionalAuthMiddleware = async (
         const decoded = verifyAccessToken(token);
         const account = await prisma.taiKhoan.findUnique({
           where: { MaTaiKhoan: decoded.maTaiKhoan },
-          select: { KhaDung: true },
+          select: { KhaDung: true, VaiTro: true },
         });
         if (account?.KhaDung) {
-          req.user = decoded;
+          req.user = { ...decoded, vaiTro: account.VaiTro ?? decoded.vaiTro };
         }
       }
     }

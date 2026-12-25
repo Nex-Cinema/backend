@@ -203,10 +203,10 @@ describe('Security hardening (NC-12)', () => {
     await authMiddleware(req, res, nextLocked);
     expect(nextLocked).toHaveBeenCalledWith(expect.any(UnauthorizedError));
 
-    mockPrisma.taiKhoan.findUnique.mockResolvedValueOnce({ KhaDung: true });
+    mockPrisma.taiKhoan.findUnique.mockResolvedValueOnce({ KhaDung: true, VaiTro: 'ADMIN' });
     const nextActive = jest.fn();
     await authMiddleware(req, res, nextActive);
     expect(nextActive).toHaveBeenCalledWith();
-    expect(req.user).toEqual({ maTaiKhoan: 'acc-locked', vaiTro: 'CUSTOMER' });
+    expect(req.user).toEqual({ maTaiKhoan: 'acc-locked', vaiTro: 'ADMIN' });
   });
 });

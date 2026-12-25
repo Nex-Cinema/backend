@@ -103,6 +103,7 @@ export const getDoanhThuStats = async (query: StatsQueryInput): Promise<DoanhThu
     ...(hasDateFilter && {
       OR: [
         { TrangThai: 'DA_HOAN', NgayCapNhat: vnRange },
+        { TrangThai: 'DA_HOAN', NgayCapNhat: null, NgayTao: vnRange },
         { TrangThai: 'CHO_XU_LY', NgayTao: vnRange },
       ],
     }),
@@ -111,6 +112,7 @@ export const getDoanhThuStats = async (query: StatsQueryInput): Promise<DoanhThu
   const [transactions, refundRecords] = await Promise.all([
     prisma.giaoDich.findMany({
       where: txWhereClause,
+      orderBy: { NgayGiaoDich: 'asc' },
       include: {
         LichSuHoanTiens: {
           where: { KhaDung: true },
@@ -119,6 +121,7 @@ export const getDoanhThuStats = async (query: StatsQueryInput): Promise<DoanhThu
         PhieuDatVe: {
           include: {
             ChiTietDatVes: {
+              where: { KhaDung: true },
               include: {
                 GheSuatChieu: {
                   include: {

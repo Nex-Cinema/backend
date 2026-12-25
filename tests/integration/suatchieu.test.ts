@@ -10,6 +10,11 @@ import {
   createTestMovie,
 } from '../helpers';
 
+const futureDay = (daysAhead: number): string => {
+  const d = new Date(Date.now() + daysAhead * 24 * 60 * 60 * 1000);
+  return d.toISOString().slice(0, 10);
+};
+
 describe('📅 Suất Chiếu & Ghế Suất Chiếu Integration Tests', () => {
   let adminToken: string;
   let customerToken: string;
@@ -55,8 +60,11 @@ describe('📅 Suất Chiếu & Ghế Suất Chiếu Integration Tests', () => {
     await prisma.soDoGhe.deleteMany({});
     await prisma.loaiNgay.deleteMany({});
 
-    // Seed base entities
-    const movie = await createTestMovie();
+    // Seed base entities with release window covering dynamic future test dates
+    const movie = await createTestMovie({
+      NgayKhoiChieu: new Date(`${futureDay(1)}T00:00:00.000Z`),
+      NgayKetThuc: new Date(`${futureDay(60)}T00:00:00.000Z`),
+    });
     defaultMovieId = movie.MaPhim;
 
     const soDo = await prisma.soDoGhe.create({
@@ -109,8 +117,8 @@ describe('📅 Suất Chiếu & Ghế Suất Chiếu Integration Tests', () => {
           MaPhim: defaultMovieId,
           MaPhong: defaultRoomId,
           MaLoaiNgay: defaultLoaiNgayId,
-          NgayChieu: '2026-12-01',
-          GioChieu: '2026-12-01T10:00:00Z',
+          NgayChieu: futureDay(5),
+          GioChieu: `${futureDay(5)}T10:00:00Z`,
           GiaVeGoc: 60000,
         });
 
@@ -127,8 +135,8 @@ describe('📅 Suất Chiếu & Ghế Suất Chiếu Integration Tests', () => {
           MaPhim: defaultMovieId,
           MaPhong: defaultRoomId,
           MaLoaiNgay: defaultLoaiNgayId,
-          NgayChieu: '2026-12-01T00:00:00.000Z',
-          GioChieu: '2026-12-01T10:00:00.000Z',
+          NgayChieu: `${futureDay(5)}T00:00:00.000Z`,
+          GioChieu: `${futureDay(5)}T10:00:00.000Z`,
           GiaVeGoc: 60000.0,
         });
 
@@ -175,8 +183,8 @@ describe('📅 Suất Chiếu & Ghế Suất Chiếu Integration Tests', () => {
           MaPhim: defaultMovieId,
           MaPhong: defaultRoomId,
           MaLoaiNgay: defaultLoaiNgayId,
-          NgayChieu: '2026-12-05T00:00:00.000Z',
-          GioChieu: '2026-12-05T10:00:00.000Z',
+          NgayChieu: `${futureDay(10)}T00:00:00.000Z`,
+          GioChieu: `${futureDay(10)}T10:00:00.000Z`,
           GiaVeGoc: 60000.0,
         });
 
@@ -188,8 +196,8 @@ describe('📅 Suất Chiếu & Ghế Suất Chiếu Integration Tests', () => {
           MaPhim: defaultMovieId,
           MaPhong: defaultRoomId,
           MaLoaiNgay: defaultLoaiNgayId,
-          NgayChieu: '2026-12-05T00:00:00.000Z',
-          GioChieu: '2026-12-05T11:30:00.000Z',
+          NgayChieu: `${futureDay(10)}T00:00:00.000Z`,
+          GioChieu: `${futureDay(10)}T11:30:00.000Z`,
           GiaVeGoc: 60000.0,
         });
 
@@ -204,7 +212,7 @@ describe('📅 Suất Chiếu & Ghế Suất Chiếu Integration Tests', () => {
           MaPhim: defaultMovieId,
           MaPhong: defaultRoomId,
           MaLoaiNgay: defaultLoaiNgayId,
-          NgayChieu: new Date('2026-12-10T00:00:00Z'),
+          NgayChieu: new Date(`${futureDay(15)}T00:00:00Z`),
           GioChieu: new Date('1970-01-01T15:00:00Z'),
           GiaVeGoc: 50000.0,
         },
@@ -213,7 +221,7 @@ describe('📅 Suất Chiếu & Ghế Suất Chiếu Integration Tests', () => {
       // Get list
       const resList = await request(app)
         .get('/api/v1/suat-chieu')
-        .query({ maPhim: defaultMovieId, ngayChieu: '2026-12-10' });
+        .query({ maPhim: defaultMovieId, ngayChieu: futureDay(15) });
 
       expect(resList.status).toBe(200);
       expect(resList.body.data).toHaveLength(1);
@@ -230,7 +238,7 @@ describe('📅 Suất Chiếu & Ghế Suất Chiếu Integration Tests', () => {
           MaPhim: defaultMovieId,
           MaPhong: defaultRoomId,
           MaLoaiNgay: defaultLoaiNgayId,
-          NgayChieu: new Date('2026-12-12T00:00:00Z'),
+          NgayChieu: new Date(`${futureDay(17)}T00:00:00Z`),
           GioChieu: new Date('1970-01-01T15:00:00Z'),
           GiaVeGoc: 50000.0,
         },
@@ -268,7 +276,7 @@ describe('📅 Suất Chiếu & Ghế Suất Chiếu Integration Tests', () => {
           MaPhim: defaultMovieId,
           MaPhong: defaultRoomId,
           MaLoaiNgay: defaultLoaiNgayId,
-          NgayChieu: new Date('2026-12-14T00:00:00Z'),
+          NgayChieu: new Date(`${futureDay(19)}T00:00:00Z`),
           GioChieu: new Date('1970-01-01T15:00:00Z'),
           GiaVeGoc: 50000.0,
         },
@@ -313,7 +321,7 @@ describe('📅 Suất Chiếu & Ghế Suất Chiếu Integration Tests', () => {
         .send({ GiaVeGoc: 80000.0 });
 
       expect(res.status).toBe(400);
-      expect(res.body.message).toContain('Không thể sửa đổi');
+      expect(res.body.message).toContain('Không thể thay đổi');
     });
 
     it('should successfully cascade delete showtime when no tickets are sold', async () => {
@@ -322,7 +330,7 @@ describe('📅 Suất Chiếu & Ghế Suất Chiếu Integration Tests', () => {
           MaPhim: defaultMovieId,
           MaPhong: defaultRoomId,
           MaLoaiNgay: defaultLoaiNgayId,
-          NgayChieu: new Date('2026-12-16T00:00:00Z'),
+          NgayChieu: new Date(`${futureDay(21)}T00:00:00Z`),
           GioChieu: new Date('1970-01-01T15:00:00Z'),
           GiaVeGoc: 50000.0,
         },
@@ -363,7 +371,7 @@ describe('📅 Suất Chiếu & Ghế Suất Chiếu Integration Tests', () => {
           MaPhim: defaultMovieId,
           MaPhong: defaultRoomId,
           MaLoaiNgay: defaultLoaiNgayId,
-          NgayChieu: new Date('2026-12-18T00:00:00Z'),
+          NgayChieu: new Date(`${futureDay(23)}T00:00:00Z`),
           GioChieu: new Date('1970-01-01T15:00:00Z'),
           GiaVeGoc: 50000.0,
         },

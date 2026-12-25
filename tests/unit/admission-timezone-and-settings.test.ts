@@ -51,6 +51,15 @@ describe('admission Vietnam +07:00 check-in boundary & operationalSettings race 
           },
         },
       },
+      {
+        GheSuatChieu: {
+          SuatChieu: {
+            NgayChieu: new Date('2026-12-24T00:00:00.000Z'),
+            GioChieu: new Date('1970-01-01T19:00:00.000Z'), // 19:00 VN = 12:00Z
+            Phim: { ThoiLuong: 120 },
+          },
+        },
+      },
     ],
   });
 
