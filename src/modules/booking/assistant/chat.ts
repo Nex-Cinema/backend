@@ -5,10 +5,14 @@ import {
   fetchCinemaGuideWithCards,
   getCinemaPoliciesForChat,
   getMovieDetailForChat,
-  getMyBookingsForChat,
   sanitizeUntrustedText,
   type ChatCard,
 } from './chatbotTools';
+import {
+  getMyAccountSummaryReadOnly,
+  getMyBookingsReadOnly,
+  type BookingFilter,
+} from './userReadTools';
 import { nonTicketTurn, planVisit } from './planner';
 import { readGenre } from './interpret';
 import { corrected, subjectWords } from './movies';
@@ -225,11 +229,28 @@ export const chat = async ({ input, context }: Chat, abort: AbortSignal, caller:
       if (!isCustomer || !caller.maTaiKhoan) {
         data = { authRequired: true, message: 'Người dùng cần đăng nhập tài khoản khách hàng để xem vé cá nhân.' };
       } else {
-        const filter = z.enum(['upcoming', 'pending', 'refunds', 'all']).catch('all').parse(args?.filter);
+        const parsedArgs = z.object({
+          filter: z.enum(['latest_paid', 'upcoming', 'pending', 'completed', 'cancelled', 'refunds', 'all']).default('all'),
+          movieTitle: z.string().max(120).optional().default(''),
+        }).strict().safeParse(args);
+        if (!parsedArgs.success) {
+          throw new Error('invalid booking tool args');
+        }
+        const filter: BookingFilter = parsedArgs.data.filter;
+        const movieTitle = sanitizeUntrustedText(parsedArgs.data.movieTitle, 120) || undefined;
         // maTaiKhoan comes exclusively from the verified JWT, never from LLM args.
-        const bookings = await getMyBookingsForChat(caller.maTaiKhoan, filter);
+        const bookings = await getMyBookingsReadOnly(caller.maTaiKhoan, filter, movieTitle);
         data = bookings.llmData;
         cards = bookings.cards;
+      }
+    } else if (call.name === 'get_my_account_summary') {
+      if (!isCustomer || !caller.maTaiKhoan) {
+        data = { authRequired: true, message: 'Người dùng cần đăng nhập tài khoản khách hàng để xem thông tin tài khoản.' };
+      } else if (args && typeof args === 'object' && Object.keys(args).length > 0) {
+        throw new Error('invalid summary tool args');
+      } else {
+        // Zero parameters accepted; strictly scoped to verified JWT owner.
+        data = await getMyAccountSummaryReadOnly(caller.maTaiKhoan);
       }
     } else if (call.name === 'find_tickets') {
       const message = String(args?.message ?? '').trim().slice(0, 320);
