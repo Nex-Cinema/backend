@@ -46,6 +46,33 @@ const limit = (max: number): RequestHandler => {
   };
 };
 
+const chatAuthMiddleware: RequestHandler = (req, res, next) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader) return next();
+  // When a token is supplied, verify it strictly so expired tokens get 401
+  // (allowing frontend refresh) and ADMIN accounts are rejected with 403.
+  void authMiddleware(req, res, (err?: unknown) => {
+    if (err) return next(err);
+    if (req.user && req.user.vaiTro !== Role.CUSTOMER) {
+      sendError(res, 'Tài khoản này không sử dụng trợ lý khách hàng.', 403);
+      return;
+    }
+    next();
+  });
+};
+
+const guestChatRetryAfter = quota(10);
+const customerChatRetryAfter = quota(18);
+const chatRateLimit: RequestHandler = (req, res, next) => {
+  const isCustomer = Boolean(req.user?.maTaiKhoan && req.user.vaiTro === Role.CUSTOMER);
+  const seconds = isCustomer
+    ? customerChatRetryAfter(req.user!.maTaiKhoan)
+    : guestChatRetryAfter(req.ip || 'unknown');
+  if (!seconds) return next();
+  res.set('Retry-After', String(seconds));
+  sendError(res, 'Bạn chờ một chút rồi thử lại nhé.', 429);
+};
+
 // A caller can exhaust synthesized speech without losing access to text.
 const narrationRetryAfter = quota(10);
 
@@ -59,7 +86,9 @@ router.get('/capabilities', limit(60), asyncHandler(async (_req, res) =>
 
 router.get('/movies', limit(30), asyncHandler(async (req, res) => {
   const day = req.query.day;
-  if (day !== 'today' && day !== 'tomorrow' && day !== 'upcoming') return sendError(res, 'Ngày chiếu chưa hợp lệ.', 422);
+  if (day !== 'today' && day !== 'tomorrow' && day !== 'upcoming' && day !== 'coming_soon') {
+    return sendError(res, 'Ngày chiếu chưa hợp lệ.', 422);
+  }
   return sendSuccess(res, 'Phim tại rạp', await cinemaGuide(day));
 }));
 
@@ -82,10 +111,14 @@ router.post('/listen', limit(10), raw({ type: 'application/octet-stream', limit:
 const discuss = [validate(chatSchema), asyncHandler(async (req, res) => {
   const controller = new AbortController();
   res.once('close', () => controller.abort());
-  const response = await chat(req.body, controller.signal);
+  const isCustomer = Boolean(req.user?.maTaiKhoan && req.user.vaiTro === Role.CUSTOMER);
+  const response = await chat(req.body, controller.signal, {
+    maTaiKhoan: isCustomer ? req.user!.maTaiKhoan : undefined,
+    isCustomer,
+  });
   return sendSuccess(res, 'Nex AI', response);
 })];
-router.post('/chat', authMiddleware, requireRoles(Role.CUSTOMER), limit(18), ...discuss);
+router.post('/chat', chatAuthMiddleware, chatRateLimit, ...discuss);
 router.post('/preview-chat', requirePreview, limit(18), ...discuss);
 
 const startCall = [
