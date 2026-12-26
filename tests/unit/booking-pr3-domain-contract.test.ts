@@ -3,6 +3,7 @@ import { toCinemaWallClockDate } from '../../src/utils/showtimeDateTime';
 
 const mockTx = {
   $queryRaw: jest.fn(),
+  thuMoiLich: { updateMany: jest.fn() },
   phieuDatVe: {
     findUnique: jest.fn(),
     findFirst: jest.fn(),
@@ -454,6 +455,10 @@ describe('PR B3 unit tests: BookingDomainService, paid refund transition, and ad
         { maPhieuDat: 'booking-refund' },
       );
 
+      expect(mockTx.thuMoiLich.updateMany).toHaveBeenCalledWith({
+        where: { MaPhieuDat: 'booking-refund', HuyLuc: null },
+        data: { HuyLuc: expect.any(Date), ThuLaiLuc: expect.any(Date), SoLanThu: 0 },
+      });
       expect(mockTx.phieuDatVe.updateMany).toHaveBeenCalledWith({
         where: {
           MaPhieuDat: 'booking-refund',

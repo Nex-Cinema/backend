@@ -6,6 +6,7 @@ import { BadRequestError, NotFoundError } from '../../utils/errors';
 import { combineShowtimeDateTime } from '../../utils/showtimeDateTime';
 import { seatHoldOperations } from '../showtime';
 import type { ConfirmBookingResult, IBookingDomainService } from './bookingDomain.types';
+import { queueTicketCancellation, queueTicketInvitation } from './calendar/calendarQueue';
 import { lockBookingTransactionsAndHeaders } from './reservation/datve.repository';
 
 const { lockSeatsForUpdate } = seatHoldOperations;
@@ -33,7 +34,11 @@ const findBookingWithSeatsForDomainTx = async (
   tx.phieuDatVe.findUnique({
     where: { MaPhieuDat: maPhieuDat },
     include: {
-      KhachHang: { select: { MaTaiKhoan: true } },
+      KhachHang: { select: {
+        MaTaiKhoan: true,
+        KhaDung: true,
+        TaiKhoan: { select: { Email: true, KhaDung: true } },
+      } },
       ChiTietDatVes: {
         where: { KhaDung: true },
         select: { MaGheSuatChieu: true },
@@ -176,6 +181,10 @@ const confirmBookingFromPayment = async (
   }
 
   const confirmed = await claimBookingAndSeatsConfirmedTx(tx, params.maPhieuDat, seatIds, expectedOwner);
+  const customer = check.booking.KhachHang;
+  if (confirmed && check.booking.KenhDat === 'TRUC_TUYEN' && customer?.KhaDung && customer.TaiKhoan.KhaDung) {
+    await queueTicketInvitation(tx, params.maPhieuDat, customer.TaiKhoan.Email, params.now);
+  }
   return confirmed
     ? { outcome: 'CONFIRMED', seatIds }
     : { outcome: 'LATE_PAYMENT_CONFLICT', reason: 'SEAT_NO_LONGER_HELD' };
@@ -383,6 +392,7 @@ const finalizeBookingRefundApproved = async (
   const seatIds = sortUniqueIds(booking.ChiTietDatVes.map((d) => d.MaGheSuatChieu));
   await lockSeatsForUpdate(tx, seatIds);
   await cancelRefundedBookingAndReleaseSeatsTx(tx, maPhieuDat, seatIds, allowFromPaid);
+  await queueTicketCancellation(tx, maPhieuDat);
 };
 
 const restoreBookingFromRejectedRefund = async (

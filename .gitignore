@@ -31,6 +31,8 @@ prisma/migrations/*
 !prisma/migrations/20261221171500_foundation_booking_payment_contract/migration.sql
 !prisma/migrations/20261222161000_add_bao_tri_seat_status/
 !prisma/migrations/20261222161000_add_bao_tri_seat_status/migration.sql
+!prisma/migrations/20261226133000_booking_calendar_invites/
+!prisma/migrations/20261226133000_booking_calendar_invites/migration.sql
 
 # TypeScript
 *.tsbuildinfo

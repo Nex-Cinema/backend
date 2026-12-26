@@ -1,6 +1,10 @@
 import prisma from '../../../config/prisma';
 import { Prisma } from '@prisma/client';
 
+const invitationFields = {
+  MaLoiMoi: true, NguoiGui: true, DaMoiLuc: true, ThuLaiLuc: true, HuyLuc: true,
+} satisfies Prisma.ThuMoiLichSelect;
+
 /**
  * Retrieve paginated booking history for a specific customer with optional filters
  */
@@ -30,6 +34,7 @@ export const findBookingHistoryByCustomer = async (
       NgayTao: 'desc',
     },
     include: {
+      ThuMoiLich: { select: invitationFields },
       ChiTietDatVes: {
         include: {
           GheSuatChieu: {
@@ -88,6 +93,7 @@ export const findBookingDetailByCustomer = async (
       KhaDung: true,
     },
     include: {
+      ThuMoiLich: { select: invitationFields },
       ChiTietDatVes: {
         include: {
           GheSuatChieu: {

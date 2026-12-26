@@ -1,3 +1,5 @@
+import type { ThuMoiLich } from '@prisma/client';
+import { calendarUid } from '../calendar/calendarEvent';
 import { identityQueries } from '../../identity';
 import {
   findBookingHistoryByCustomer,
@@ -12,6 +14,15 @@ import { combineShowtimeDateTime } from '../../../utils/showtimeDateTime';
 import { formatSeatLabel } from '../../../utils/seatPricing';
 
 const { findCustomerByAccountId } = identityQueries;
+
+// Only the calendar identity and delivery status belong in the customer's ticket.
+function ticketInvitation(row: Pick<ThuMoiLich, 'MaLoiMoi' | 'NguoiGui' | 'DaMoiLuc' | 'ThuLaiLuc' | 'HuyLuc'> | null) {
+  if (!row || row.HuyLuc) return null;
+  return {
+    UID: calendarUid(row.MaLoiMoi, row.NguoiGui),
+    TrangThai: row.DaMoiLuc ? 'DA_GUI' : row.ThuLaiLuc ? 'CHO_GUI' : 'KHONG_GUI',
+  };
+}
 
 const refundDeadline = (show?: { NgayChieu: Date; GioChieu: Date }) => show
   ? new Date(combineShowtimeDateTime(show.NgayChieu, show.GioChieu).getTime() - milliseconds.minutes(REFUND_CUTOFF_MINUTES))
@@ -67,6 +78,7 @@ export const getLichSuGiaoDich = async (
       NgayTao: p.NgayTao,
       DaCheckIn: p.DaCheckIn,
       GiaLap: simulated(p.GiaoDichs),
+      LoiMoiLich: ticketInvitation(p.ThuMoiLich),
       HanHuyVe: refundDeadline(suatChieu),
       SoLuongVe: p.ChiTietDatVes.length,
       SoLuongKhach: p.ChiTietDatVes.reduce((sum, ct) => sum + ct.GheSuatChieu.Ghe.SucChua, 0),
@@ -118,6 +130,7 @@ export const getChiTietLichSu = async (maPhieuDat: string, maTaiKhoan: string) =
         : null,
     DaCheckIn: booking.DaCheckIn,
     GiaLap: simulated(booking.GiaoDichs),
+    LoiMoiLich: ticketInvitation(booking.ThuMoiLich),
     HanHuyVe: refundDeadline(booking.ChiTietDatVes[0]?.GheSuatChieu?.SuatChieu),
     ThoiGianCheckIn: booking.ThoiGianCheckIn,
     TongTien: Number(booking.TongTien),

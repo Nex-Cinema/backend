@@ -304,10 +304,31 @@ model PhieuDatVe {
   KhachHang     KhachHang?     @relation(fields: [MaKhachHang], references: [MaKhachHang])
   ChiTietDatVes ChiTietDatVe[]
   GiaoDichs     GiaoDich[]
+  ThuMoiLich    ThuMoiLich?
 
   @@index([MaKhachHang])
   @@index([TrangThai, HetHanLuc])
   @@map("phieu_dat_ve")
+}
+
+// One calendar event per ticket order. The event UID must never expose the QR credential.
+model ThuMoiLich {
+  MaPhieuDat String    @id @db.VarChar(36)
+  MaLoiMoi   String    @unique @default(uuid()) @db.VarChar(36)
+  Email      String    @db.VarChar(255)
+  NguoiGui   String    @db.VarChar(255)
+  NgayTao    DateTime  @default(now())
+  DaMoiLuc   DateTime?
+  HuyLuc     DateTime?
+  DaHuyLuc   DateTime?
+  SoLanThu   Int       @default(0)
+  ThuLaiLuc  DateTime? @default(now())
+  KhoaDen    DateTime?
+
+  PhieuDatVe PhieuDatVe @relation(fields: [MaPhieuDat], references: [MaPhieuDat], onDelete: Cascade)
+
+  @@index([ThuLaiLuc])
+  @@map("thu_moi_lich")
 }
 
 model ChiTietDatVe {

@@ -11,6 +11,7 @@ See [Nex AI setup and API](ai/README.md) to enable the optional Vietnamese speec
 - Live seat availability, seat hold, ticket booking, cancellation, and booking history
 - Read-only ticket recommendations with group seat selection, comparisons and spoken replies
 - PayOS and VNPay payment flows
+- [Calendar invitations by email](docs/booking-calendar.md) for confirmed online tickets and approved refunds
 - Booking QR check-in for cinema admission
 - Transaction, refund, report, and operation setting management
 
@@ -33,11 +34,11 @@ npm install
 
 Copy `.env.example` to `.env`, then update the database, JWT, email, and payment settings.
 
-**Use the following initialization commands only on a new, disposable development database.** The seed script deletes existing records. For a configured workspace with existing data, just run `npm run dev`. Set `SEED_DEMO_DATA_ON_START=false` to skip automatic demo fixtures.
+**Use the following initialization commands only on a new, disposable development database.** The seed script deletes existing records. For an existing workspace, [apply the booking calendar migration](docs/booking-calendar.md) before running `npm run dev`. Set `SEED_DEMO_DATA_ON_START=false` to skip automatic demo fixtures.
 
 ```bash
 npm run prisma:generate
-npm run prisma:migrate
+npx prisma db push
 npm run prisma:seed
 npm run dev
 ```

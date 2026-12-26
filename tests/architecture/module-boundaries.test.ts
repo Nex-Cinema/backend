@@ -57,7 +57,7 @@ describe('feature architecture boundaries', () => {
     const compositionFiles = [
       path.join(sourceRoot, 'routes', 'index.ts'),
       path.join(sourceRoot, 'server.ts'),
-      path.join(sourceRoot, 'jobs', 'releaseExpiredSeatHolds.job.ts'),
+      ...walkTypeScriptFiles(path.join(sourceRoot, 'jobs')),
     ];
     const violations = compositionFiles.flatMap((filePath) =>
       importsFrom(filePath)
