@@ -14,6 +14,7 @@ import { cinemaGuide } from './conversation';
 import { privatePreview, requirePreview } from './preview';
 import { reportHealth } from './health';
 import { createCall, realtimeEnabled } from './realtime';
+import { getMyAccountSummaryReadOnly, getMyBookingsReadOnly } from './userReadTools';
 
 const router = Router();
 
@@ -121,12 +122,39 @@ const discuss = [validate(chatSchema), asyncHandler(async (req, res) => {
 router.post('/chat', chatAuthMiddleware, chatRateLimit, ...discuss);
 router.post('/preview-chat', requirePreview, limit(18), ...discuss);
 
-const startCall = [
+const startCall = (isCustomer: boolean) => [
   validate(z.object({ sdp: z.string().min(40).max(64_000).startsWith('v=0').includes('m=audio') }).strict()),
-  asyncHandler(async (req, res) => sendSuccess(res, 'Kết nối giọng nói', await createCall(req.body.sdp))),
+  asyncHandler(async (req, res) => sendSuccess(res, 'Kết nối giọng nói', await createCall(req.body.sdp, isCustomer))),
 ];
-router.post('/realtime', authMiddleware, requireRoles(Role.CUSTOMER), limit(3), ...startCall);
-router.post('/preview-call', requirePreview, limit(3), ...startCall);
+router.post('/realtime', authMiddleware, requireRoles(Role.CUSTOMER), limit(3), ...startCall(true));
+router.post('/preview-call', requirePreview, limit(3), ...startCall(false));
+
+const myBookingsQuerySchema = z.object({
+  filter: z.enum(['latest_paid', 'upcoming', 'pending', 'completed', 'cancelled', 'refunds', 'all']).default('all'),
+  movieTitle: z.string().trim().max(120).optional(),
+}).strict();
+
+// Strictly read-only, CUSTOMER-only endpoints scoped exclusively to req.user.maTaiKhoan.
+router.get('/me/bookings', authMiddleware, requireRoles(Role.CUSTOMER), limit(18), asyncHandler(async (req, res) => {
+  const parsed = myBookingsQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    return sendError(res, 'Tham số tra cứu vé không hợp lệ.', 422);
+  }
+  const result = await getMyBookingsReadOnly(
+    req.user!.maTaiKhoan,
+    parsed.data.filter,
+    parsed.data.movieTitle,
+  );
+  return sendSuccess(res, 'Lịch sử vé của bạn', result);
+}));
+
+router.get('/me/summary', authMiddleware, requireRoles(Role.CUSTOMER), limit(18), asyncHandler(async (req, res) => {
+  if (Object.keys(req.query).length > 0) {
+    return sendError(res, 'Tham số không hợp lệ.', 422);
+  }
+  const summary = await getMyAccountSummaryReadOnly(req.user!.maTaiKhoan);
+  return sendSuccess(res, 'Thống kê tài khoản', summary);
+}));
 
 // A capability is issued only by a successful authenticated call. It can
 // write counters for that one call, never read them or open another session.

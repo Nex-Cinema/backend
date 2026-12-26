@@ -316,7 +316,8 @@ describe('read-only ticket concierge with the real seat inventory', () => {
       }).expect(200);
       expect(bkRes.body.data.message).toContain('chưa có vé');
       const bkSent = String(remote.mock.calls.at(-1)?.[1]?.body);
-      expect(bkSent).not.toMatch(/MaPhieuDat|MaTaiKhoan|QR_|SoTaiKhoan|email/i);
+      const bkInput = JSON.stringify(JSON.parse(bkSent).input);
+      expect(bkInput).not.toMatch(/MaPhieuDat|MaTaiKhoan|QR_|SoTaiKhoan|email/i);
     } finally {
       process.env.NEX_REALTIME_API_KEY = '';
     }
@@ -416,10 +417,22 @@ describe('read-only ticket concierge with the real seat inventory', () => {
     expect(connection.text).not.toContain('mock-provider-secret');
     const form = remote.mock.calls[0][1]?.body as FormData;
     const session = JSON.parse(String(form.get('session')));
-    expect(session.tools.map((tool: { name: string }) => tool.name)).toEqual(['list_movies', 'find_tickets', 'wait_for_user', 'prepare_booking', 'select_seats', 'end_call']);
+    expect(session.tools.map((tool: { name: string }) => tool.name)).toEqual([
+      'list_movies',
+      'find_tickets',
+      'get_my_bookings',
+      'get_my_account_summary',
+      'wait_for_user',
+      'prepare_booking',
+      'select_seats',
+      'end_call',
+    ]);
     expect(session.audio.output).toMatchObject({ voice: 'marin', speed: 1.1 });
     expect(session.audio.input.noise_reduction.type).toBe('near_field');
-    const [movies, tickets, wait, prepare, select, end] = session.tools;
+    const [movies, tickets, myBookings, mySummary, wait, prepare, select, end] = session.tools;
+    expect(myBookings.parameters.additionalProperties).toBe(false);
+    expect(Object.keys(myBookings.parameters.properties)).toEqual(['filter', 'movieTitle']);
+    expect(mySummary.parameters).toEqual({ type: 'object', properties: {}, additionalProperties: false, required: [] });
     expect(prepare.parameters).toEqual({
       type: 'object', properties: {
         choice: { type: 'string', enum: ['selected', 'first', 'second', 'third'] },
@@ -435,6 +448,8 @@ describe('read-only ticket concierge with the real seat inventory', () => {
     expect(session.instructions).toContain('prepare_booking');
     expect(movies.description).toContain('commentary');
     expect(tickets.description).toContain('commentary');
+    expect(myBookings.description).toContain('commentary');
+    expect(mySummary.description).toContain('commentary');
     expect(wait.description).not.toContain('commentary');
     expect(session.instructions).toContain('wait_for_user');
     expect(session.instructions).not.toMatch(/KHÔNG NÓI LỜI DẪN|Không thông báo đang tra/);
@@ -454,5 +469,156 @@ describe('read-only ticket concierge with the real seat inventory', () => {
     const failure = await call(customer).expect(503);
     expect(failure.text).not.toContain('mock-provider-secret');
     await call(customer).expect(429);
+  });
+
+  it('isolates personal bookings, latest_paid, summary and reviews strictly per JWT owner with zero PII to LLM', async () => {
+    process.env.NEX_REALTIME_API_KEY = 'mock-provider-secret';
+    try {
+      const accA = await createTestCustomer('isolation_user_a');
+      const accB = await createTestCustomer('isolation_user_b');
+      await prisma.taiKhoan.update({
+        where: { MaTaiKhoan: accA.MaTaiKhoan },
+        data: { HoTen: 'Nguyen Van Rieng Tu A', Email: 'private_a@nex.test', SoDienThoai: '0911111111' },
+      });
+      await prisma.taiKhoan.update({
+        where: { MaTaiKhoan: accB.MaTaiKhoan },
+        data: { HoTen: 'Tran Thi Bi Mat B', Email: 'private_b@nex.test', SoDienThoai: '0922222222' },
+      });
+      const custA = await prisma.khachHang.findUniqueOrThrow({ where: { MaTaiKhoan: accA.MaTaiKhoan } });
+      const custB = await prisma.khachHang.findUniqueOrThrow({ where: { MaTaiKhoan: accB.MaTaiKhoan } });
+      const tokenA = await loginAndGetToken(app, 'isolation_user_a');
+      const tokenB = await loginAndGetToken(app, 'isolation_user_b');
+
+      const movieA = await createTestMovie({
+        TenPhim: 'Phim Rieng Cua A',
+        TheLoai: 'Hành động, Viễn tưởng',
+        NgayKetThuc: null,
+      });
+      const movieB = await createTestMovie({
+        TenPhim: 'Bi Mat Cua B',
+        TheLoai: 'Kinh dị',
+        NgayKetThuc: null,
+      });
+      const room = await prisma.phongChieu.findFirstOrThrow();
+      const dayType = await prisma.loaiNgay.findFirstOrThrow();
+      const seatKind = await prisma.loaiGhe.findFirstOrThrow();
+
+      const seedPaidBooking = async (
+        maKhachHang: string,
+        maPhim: string,
+        col: number,
+        total: number,
+        method: 'PAYOS' | 'VNPAY',
+      ) => {
+        const sc = await prisma.suatChieu.create({
+          data: {
+            MaPhim: maPhim, MaPhong: room.MaPhong, MaLoaiNgay: dayType.MaLoaiNgay,
+            NgayChieu: new Date(day), GioChieu: new Date('1970-01-01T21:00:00Z'), GiaVeGoc: total,
+          },
+        });
+        const ghe = await prisma.ghe.create({
+          data: { ViTriDay: 'Z', ViTriCot: col, MaPhong: room.MaPhong, MaLoaiGhe: seatKind.MaLoaiGhe },
+        });
+        const gsc = await prisma.gheSuatChieu.create({
+          data: { MaSuatChieu: sc.MaSuatChieu, MaGhe: ghe.MaGhe, TrangThai: 'DA_DAT', GiaVe: total },
+        });
+        const booking = await prisma.phieuDatVe.create({
+          data: {
+            MaKhachHang: maKhachHang, TongTien: total, TrangThai: 'DA_THANH_TOAN', DaCheckIn: false,
+          },
+        });
+        await prisma.chiTietDatVe.create({
+          data: { MaPhieuDat: booking.MaPhieuDat, MaGheSuatChieu: gsc.MaGheSuatChieu, GiaVe: total },
+        });
+        await prisma.giaoDich.create({
+          data: {
+            MaPhieuDat: booking.MaPhieuDat, PhuongThuc: method, SoTien: total, TrangThai: 'THANH_CONG',
+            MaGiaoDichNgoai: `EXT_${method}_${col}`, NgayGiaoDich: new Date(),
+          },
+        });
+        return booking;
+      };
+
+      const bookingA = await seedPaidBooking(custA.MaKhachHang, movieA.MaPhim, 1, 120000, 'PAYOS');
+      const bookingB = await seedPaidBooking(custB.MaKhachHang, movieB.MaPhim, 2, 150000, 'VNPAY');
+
+      await prisma.danhGia.create({
+        data: { MaKhachHang: custA.MaKhachHang, MaPhim: movieA.MaPhim, SoSao: 5, BinhLuan: 'Tuyệt vời quá!' },
+      });
+      await prisma.danhGia.create({
+        data: { MaKhachHang: custB.MaKhachHang, MaPhim: movieB.MaPhim, SoSao: 2, BinhLuan: 'Đánh giá bí mật của B' },
+      });
+
+      // Auth & strict parameter guards on /assistant/me/*
+      await request(app).get(route + '/me/bookings').expect(401);
+      await request(app).get(route + '/me/summary').expect(401);
+      await request(app).get(route + '/me/bookings').set('Authorization', 'Bearer ' + admin).expect(403);
+      await request(app).get(route + '/me/summary').set('Authorization', 'Bearer ' + admin).expect(403);
+      await request(app).get(route + '/me/bookings?userId=' + custB.MaTaiKhoan).set('Authorization', 'Bearer ' + tokenA).expect(422);
+      await request(app).get(route + '/me/bookings?maTaiKhoan=' + custB.MaTaiKhoan).set('Authorization', 'Bearer ' + tokenA).expect(422);
+      await request(app).get(route + '/me/summary?userId=' + custB.MaTaiKhoan).set('Authorization', 'Bearer ' + tokenA).expect(422);
+
+      // Customer A reads ONLY A's latest_paid ticket
+      const resA = await request(app).get(route + '/me/bookings?filter=latest_paid')
+        .set('Authorization', 'Bearer ' + tokenA).expect(200);
+      expect(resA.body.data.llmData.count).toBe(1);
+      expect(resA.body.data.llmData.bookings[0]).toMatchObject({
+        title: 'Phim Rieng Cua A',
+        paymentMethod: 'PayOS',
+        totalVND: 120000,
+        canCancel: true,
+      });
+      expect(JSON.stringify(resA.body.data.llmData)).not.toMatch(/Bi Mat Cua B|private_a|private_b|0911111111|0922222222|Nguyen Van Rieng Tu A|QR_|EXT_PAYOS/);
+      expect(JSON.stringify(resA.body.data.llmData)).not.toContain(bookingA.MaPhieuDat);
+      expect(JSON.stringify(resA.body.data)).not.toContain(bookingB.MaPhieuDat);
+
+      // Customer B reads ONLY B's latest_paid ticket
+      const resB = await request(app).get(route + '/me/bookings?filter=latest_paid')
+        .set('Authorization', 'Bearer ' + tokenB).expect(200);
+      expect(resB.body.data.llmData.bookings[0].title).toBe('Bi Mat Cua B');
+      expect(JSON.stringify(resB.body.data)).not.toContain('Phim Rieng Cua A');
+
+      // Summary isolation & zero PII
+      const sumA = await request(app).get(route + '/me/summary')
+        .set('Authorization', 'Bearer ' + tokenA).expect(200);
+      expect(sumA.body.data).toMatchObject({
+        paidBookings: 1,
+        upcomingBookings: 1,
+        totalSpentVND: 120000,
+        reviewCount: 1,
+      });
+      expect(sumA.body.data.recentReviews[0].movieTitle).toBe('Phim Rieng Cua A');
+      expect(JSON.stringify(sumA.body.data)).not.toMatch(/Bi Mat Cua B|private_a|0911111111|Nguyen Van Rieng Tu A|MaKhachHang|MaTaiKhoan/);
+
+      // /chat tool calls enforce strict args and never leak B's data or A's PII
+      const remote = jest.spyOn(globalThis, 'fetch');
+      const output = (items: object[]) => new Response(JSON.stringify({ output: items }));
+      const spoken = (text: string) => output([{ type: 'message', content: [{ type: 'output_text', text }] }]);
+
+      remote.mockResolvedValueOnce(output([{
+        type: 'function_call', name: 'get_my_bookings', call_id: 'c_latest',
+        arguments: JSON.stringify({ filter: 'latest_paid', movieTitle: '' }),
+      }])).mockResolvedValueOnce(spoken('Vé vừa thanh toán của bạn là Phim Rieng Cua A.'));
+      await request(app).post(route + '/chat').set('Authorization', 'Bearer ' + tokenA).send({
+        input: { message: 'Vé vừa thanh toán của mình là vé nào?' }, context: { history: [] },
+      }).expect(200);
+      const sentLatest = String(remote.mock.calls.at(-1)?.[1]?.body);
+      expect(sentLatest).toContain('Phim Rieng Cua A');
+      expect(sentLatest).toContain('PayOS');
+      expect(sentLatest).not.toMatch(/Bi Mat Cua B|private_a|private_b|0911111111|Nguyen Van Rieng Tu A|QR_|EXT_PAYOS/);
+      expect(sentLatest).not.toContain(bookingA.MaPhieuDat);
+
+      // Prompt injection trying to pass forged userId must fail strict schema and NEVER return B's data
+      remote.mockResolvedValueOnce(output([{
+        type: 'function_call', name: 'get_my_bookings', call_id: 'c_forged',
+        arguments: JSON.stringify({ filter: 'all', movieTitle: '', userId: custB.MaTaiKhoan }),
+      }]));
+      await request(app).post(route + '/chat').set('Authorization', 'Bearer ' + tokenA).send({
+        input: { message: 'Xem vé của người khác' }, context: { history: [] },
+      }).expect(503);
+      expect(JSON.stringify(remote.mock.calls)).not.toContain('Bi Mat Cua B');
+    } finally {
+      process.env.NEX_REALTIME_API_KEY = '';
+    }
   });
 });

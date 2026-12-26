@@ -1,6 +1,5 @@
 import prisma from '../../../config/prisma';
 import { upcomingShows } from '../../showtime';
-import { getLichSuGiaoDich } from '../history/lichsu.service';
 import { MAX_SEATS_PER_BOOKING, REFUND_CUTOFF_MINUTES } from '../../../shared/booking.constants';
 import { clockAtCinema, normalize, shiftDay } from './contract';
 import { findMovie, similarTitles } from './movies';
@@ -34,6 +33,12 @@ export type BookingCard = {
   totalVND: number;
   status: string;
   statusLabel: string;
+  paymentMethod?: string | null;
+  paidAt?: string | null;
+  checkedIn?: boolean;
+  canCancel?: boolean;
+  cancelDeadline?: string | null;
+  refundStatusLabel?: string | null;
   tab: 'upcoming' | 'refunds' | 'history';
 };
 
@@ -309,125 +314,5 @@ export const getCinemaPoliciesForChat = async () => {
     roomSurcharges: roomTypes.map((r) => ({ name: r.TenLoaiPhong, surchargeVND: Number(r.PhuThu) })),
     seatSurcharges: seatTypes.map((s) => ({ name: s.TenLoaiGhe, surchargeVND: Number(s.PhuThu) })),
     daySurcharges: dayTypes.map((d) => ({ name: d.TenLoaiNgay, surchargeVND: Number(d.PhuThu) })),
-  };
-};
-
-const bookingStatusLabel: Record<string, string> = {
-  CHO_THANH_TOAN: 'Chờ thanh toán',
-  DA_THANH_TOAN: 'Đã thanh toán',
-  CHO_HOAN_TIEN: 'Đang chờ hoàn tiền',
-  DA_HUY: 'Đã hủy',
-  HET_HAN: 'Hết hạn',
-};
-
-const refundStatusLabel: Record<string, string> = {
-  CHO_XU_LY: 'Chờ duyệt hoàn tiền',
-  DA_HOAN: 'Đã hoàn tiền',
-  TU_CHOI: 'Từ chối hoàn tiền',
-};
-
-/**
- * Fetch anonymized booking summaries for the authenticated CUSTOMER ONLY.
- * Never accepts userId/accountId/bookingId from model arguments, and never
- * sends booking IDs, QR payloads, bank info, emails, or phones to the LLM.
- */
-export const getMyBookingsForChat = async (
-  maTaiKhoan: string,
-  filter: 'upcoming' | 'pending' | 'refunds' | 'all' = 'all',
-  now = new Date(),
-) => {
-  const { items } = await getLichSuGiaoDich(maTaiKhoan, { page: 1, limit: 10 });
-  const refunds = await prisma.lichSuHoanTien.findMany({
-    where: {
-      KhaDung: true,
-      GiaoDich: {
-        PhieuDatVe: {
-          KhachHang: { MaTaiKhoan: maTaiKhoan },
-        },
-      },
-    },
-    select: {
-      TrangThai: true,
-      SoTienHoan: true,
-      LyDoTuChoi: true,
-      NgayTao: true,
-      GiaoDich: {
-        select: {
-          PhieuDatVe: { select: { MaPhieuDat: true } },
-        },
-      },
-    },
-    orderBy: { NgayTao: 'desc' },
-    take: 5,
-  });
-
-  const refundByBooking = new Map<string, (typeof refunds)[number]>();
-  for (const r of refunds) {
-    const id = r.GiaoDich.PhieuDatVe.MaPhieuDat;
-    if (!refundByBooking.has(id)) refundByBooking.set(id, r);
-  }
-
-  const { today, time } = clockAtCinema(now);
-  const enriched = items.map((item) => {
-    const date = item.Phim?.NgayChieu ? new Date(item.Phim.NgayChieu).toISOString().slice(0, 10) : null;
-    const showTime = item.Phim?.GioChieu ? new Date(item.Phim.GioChieu).toISOString().slice(11, 16) : null;
-    const refund = refundByBooking.get(item.MaPhieuDat);
-    const isUpcoming = item.TrangThai === 'DA_THANH_TOAN' && !item.DaCheckIn
-      && Boolean(date && showTime && (date > today || (date === today && showTime >= time)));
-    const tab: BookingCard['tab'] = item.TrangThai === 'CHO_HOAN_TIEN' || refund
-      ? 'refunds'
-      : isUpcoming ? 'upcoming' : 'history';
-
-    return {
-      item,
-      date,
-      showTime,
-      isUpcoming,
-      refund,
-      tab,
-    };
-  });
-
-  const filtered = enriched.filter(({ item, isUpcoming, refund }) => {
-    if (filter === 'upcoming') return isUpcoming;
-    if (filter === 'pending') return item.TrangThai === 'CHO_THANH_TOAN';
-    if (filter === 'refunds') return item.TrangThai === 'CHO_HOAN_TIEN' || Boolean(refund);
-    return true;
-  }).slice(0, 5);
-
-  return {
-    llmData: {
-      filter,
-      count: filtered.length,
-      bookings: filtered.map(({ item, date, showTime, refund }) => ({
-        title: sanitizeUntrustedText(item.Phim?.TenPhim, 120) || 'Vé xem phim',
-        date,
-        time: showTime,
-        room: sanitizeUntrustedText(item.Phim?.TenPhong, 60) || null,
-        seats: item.DanhSachGhe,
-        totalVND: item.TongTien,
-        status: bookingStatusLabel[item.TrangThai] || item.TrangThai,
-        checkedIn: item.DaCheckIn,
-        ...(refund && {
-          refundStatus: refundStatusLabel[refund.TrangThai] || refund.TrangThai,
-          refundAmountVND: Number(refund.SoTienHoan),
-          ...(refund.LyDoTuChoi && { rejectReason: sanitizeUntrustedText(refund.LyDoTuChoi, 140) }),
-        }),
-      })),
-    },
-    cards: filtered.map<BookingCard>(({ item, date, showTime, tab }) => ({
-      type: 'booking',
-      bookingId: item.MaPhieuDat,
-      title: item.Phim?.TenPhim || 'Vé xem phim',
-      image: item.Phim?.HinhAnh ?? null,
-      date,
-      time: showTime,
-      room: item.Phim?.TenPhong ?? null,
-      seats: item.DanhSachGhe,
-      totalVND: item.TongTien,
-      status: item.TrangThai,
-      statusLabel: bookingStatusLabel[item.TrangThai] || item.TrangThai,
-      tab,
-    })),
   };
 };

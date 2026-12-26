@@ -1,4 +1,14 @@
-import { cinemaTools, filmConversation, phoneInstructions, prepareBookingTool, selectSeatsTool, endCallTool, waitTool } from './conversation';
+import {
+  cinemaTools,
+  filmConversation,
+  myAccountSummaryTool,
+  myBookingsTool,
+  phoneInstructions,
+  prepareBookingTool,
+  selectSeatsTool,
+  endCallTool,
+  waitTool,
+} from './conversation';
 import { MAX_SEATS_PER_BOOKING } from '../../../shared/booking.constants';
 import { beginHealth } from './health';
 import { AppError } from '../../../utils/errors';
@@ -11,8 +21,14 @@ export const realtimeEnabled = () => Boolean(process.env.NEX_REALTIME_API_KEY?.t
 const partySizes = ['một', 'hai', 'ba', 'bốn', 'năm', 'sáu', 'bảy', 'tám']
   .slice(0, MAX_SEATS_PER_BOOKING).map(size => size + ' vé');
 
-export const realtimeConfig = () => {
+export const realtimeConfig = (isCustomer = true) => {
   const model = process.env.NEX_REALTIME_MODEL || 'gpt-realtime-2.1';
+  const personalTools = isCustomer
+    ? [myBookingsTool, myAccountSummaryTool].map(tool => ({
+        ...tool,
+        description: tool.description + ' Trước khi gọi, nói ngay 2–4 tiếng trong kênh commentary. Gọi ngay cùng lượt.',
+      }))
+    : [];
   return {
     type: 'realtime', model,
     ...(model.startsWith('gpt-realtime-2') && { reasoning: { effort: 'minimal' } }),
@@ -36,16 +52,16 @@ export const realtimeConfig = () => {
     // Keep spoken updates out of text chat and the silent wait tool.
     tools: [...cinemaTools.map(tool => ({
       ...tool, description: tool.description + ' Trước khi gọi, nói ngay 2–4 tiếng trong kênh commentary. Gọi ngay cùng lượt.',
-    })), waitTool, prepareBookingTool, selectSeatsTool, endCallTool],
+    })), ...personalTools, waitTool, prepareBookingTool, selectSeatsTool, endCallTool],
     tool_choice: 'auto',
   };
 };
 
-export const createCall = async (offer: string) => {
+export const createCall = async (offer: string, isCustomer = true) => {
   if (!realtimeEnabled()) throw new AppError('Cuộc gọi trực tiếp chưa được bật.', 503);
   const form = new FormData();
   form.set('sdp', offer);
-  form.set('session', JSON.stringify(realtimeConfig()));
+  form.set('session', JSON.stringify(realtimeConfig(isCustomer)));
   try {
     const upstream = await assistantRequest('realtime', 'https://api.openai.com/v1/realtime/calls', {
       method: 'POST', headers: { Authorization: `Bearer ${process.env.NEX_REALTIME_API_KEY}` },
