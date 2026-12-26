@@ -19,8 +19,12 @@ const numeral = '(\\d+|mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi|one|two|three|fo
 const budgetOf = (text: string): number | undefined => {
   const short = text.match(/\b(\d{1,6})\s*(k|ngan|nghin|trieu|tr|million|thousand)\b/);
   if (short) return Number(short[1]) * (/^(tr|million)/.test(short[2]) ? 1_000_000 : 1000);
-  const full = text.match(/\b(\d{4,9})\s*(?:vnd|dong|d)?\b/);
-  if (full && !/^20\d\d$/.test(full[1])) return Number(full[1]);
+  // Require currency unit or explicit budget/price keyword for bare 4-9 digit
+  // numbers so film titles or years like "1917", "1999", "3000" aren't budgets.
+  const withUnit = text.match(/\b(\d{4,9})\s*(vnd|dong|d)\b/);
+  if (withUnit) return Number(withUnit[1]);
+  const withKeyword = text.match(/\b(?:duoi|it hon|toi da|ngan sach|tam|khoang|khong qua|gia|under|less than|max|budget|cheap|tien)\s+(?:la\s+|khoang\s+|tam\s+)?(\d{4,9})\b/);
+  if (withKeyword && !/^(?:19|20)\d{2}$/.test(withKeyword[1])) return Number(withKeyword[1]);
   const spoken = text.match(/\b(?:(mot|hai|ba|bon|nam|sau|bay|tam|chin) tram )?(?:(hai|ba|bon|nam|sau|bay|tam|chin) muoi )?(?:(mot|hai|ba|bon|tu|nam|sau|bay|tam|chin) )?(nghin|ngan|trieu)\b/);
   if (!spoken) return undefined;
   const value = (numbers[spoken[1]] || 0) * 100 + (numbers[spoken[2]] || 0) * 10 + (numbers[spoken[3]] || 0);
@@ -40,9 +44,11 @@ const dateOf = (input: string, text: string, today: string) => {
     const year = day[3] || String(Number(today.slice(0, 4)) + Number(suffix < today.slice(5)));
     return `${year}-${suffix}`;
   }
-  const weekday = text.match(/\b(?:thu (hai|ba|tu|nam|sau|bay|[2-7])|chu nhat)\b/);
+  const weekday = text.match(/\b(?:thu (hai|ba|tu|nam|sau|bay|[2-7])|chu nhat|cn)\b/)
+    || text.match(/(?<!\b(?:ghe|hang|cho|vi tri|seat|seats)\s)\b(t[2-7])\b(?!\s+t[2-7]\b)/);
   if (!weekday) return undefined;
-  const target = weekday[1] ? count(weekday[1]) - 1 : 0;
+  const token = weekday[1];
+  const target = !token || token === 'cn' ? 0 : token.startsWith('t') && token.length === 2 ? Number(token[1]) - 1 : count(token) - 1;
   const delta = (target + 7 - new Date(today).getUTCDay()) % 7;
   const weekDay = (new Date(today).getUTCDay() + 6) % 7;
   return shiftDay(today, delta + (text.includes('tuan sau') && weekDay + delta < 7 ? 7 : 0));
@@ -58,6 +64,12 @@ const genres: Array<[RegExp, string]> = [
   [/\b(lang man|tinh cam|romance)\b/, 'Tình cảm'],
   [/\b(phieu luu|adventure)\b/, 'Phiêu lưu'],
   [/\b(comedy|hai huoc|phim hai(?! (ve|nguoi|ghe)))\b/, 'Hài'],
+  [/\b(bi an|mystery)\b/, 'Bí ẩn'],
+  [/\b(toi pham|crime)\b/, 'Tội phạm'],
+  [/\b(lich su|history|historical)\b/, 'Lịch sử'],
+  [/\b(chien tranh|war)\b/, 'Chiến tranh'],
+  [/\b(am nhac|musical|music)\b/, 'Âm nhạc'],
+  [/\b(the loai gia dinh|phim gia dinh|family)\b/, 'Gia đình'],
 ];
 
 export const readGenre = (words: string) => {
@@ -119,7 +131,29 @@ export const interpret = (input: PlanInput, titles: Title[], today: string): Int
     } else p.people = total;
   }
 
-  const places = [...new Set([...raw.matchAll(/(?<![\p{L}\d])([a-z]{2}(?=\d)|[a-z])\s*([1-9]\d?)(?![\p{L}\d])/gu)]
+  const rawPlaces = [...raw.matchAll(/(?<![\p{L}\d])([a-z]{2}(?=\d)|[a-z])\s*([1-9]\d?)(?![\p{L}\d])/gu)];
+  const seatContextBefore = (index: number) =>
+    /(?:\b(?:ghe|cho|vi tri|hang|seat|seats|doi|vip|thuong|standard|double|couple)\b|(?:[a-z]{1,2}\d{1,2})\s*[,–\-/&va]*)\s*$/u
+      .test(normalize(raw.slice(0, index)));
+  const nonSeatContextBefore = (index: number) =>
+    /\b(?:nhan|do tuoi|gioi han|tuoi|quan|phan|tap|mua|season|part|chapter|phong)\s*$/u
+      .test(normalize(raw.slice(0, index)));
+  const nonSeatCode = (label: string) =>
+    /^(?:C13|C16|C18|T13|T16|T18|K13|P\d|T[2-7]|Q[1-9]|Q1[0-2]|F1|V[1-9]|M3|U\d{1,2}|H\d{1,2})$/.test(label);
+  const places = [...new Set(rawPlaces
+    .filter((match) => {
+      const label = match[1].toUpperCase() + match[2];
+      const idx = match.index ?? 0;
+      const hasSeatCue = seatContextBefore(idx);
+      if (nonSeatContextBefore(idx)) return false;
+      if (nonSeatCode(label) && !hasSeatCue) return false;
+      // Avoid grabbing "T7" in "tối t7" even if preceded by generic text, unless paired with another seat label.
+      if (/^T[2-7]$/.test(label) && !/(?:\b(?:ghe|cho|vi tri|hang|seat|seats)\s*$)/u.test(normalize(raw.slice(0, idx)))) {
+        const paired = rawPlaces.some((other) => other !== match && Math.abs((other.index ?? 0) - idx) <= 8);
+        if (!paired) return false;
+      }
+      return true;
+    })
     .map(([, letter, n]) => letter.toUpperCase() + n))];
   const row = text.match(/\b(?:hang|day ghe|row) ([a-z]{1,2})\b/)?.[1]?.toUpperCase();
   if (places.length > MAX_SEATS_PER_BOOKING) return notice(`Bạn chọn tối đa ${MAX_SEATS_PER_BOOKING} chỗ nhé.`);
@@ -221,7 +255,7 @@ export const interpret = (input: PlanInput, titles: Title[], today: string): Int
   else if (/\b(muon nhat|muon hon|tre hon|tre nhat|latest|later)\b/.test(text)) p.sort = 'late';
   else if (/\b(ngan nhat|ngan gon|phim ngan|shortest)\b/.test(text)) p.sort = 'short';
 
-  const family = groups.some(group => /^(tre|be|kid|child)/.test(group[2])) || /\b(cho (ca )?gia dinh|phim gia dinh|tre em|tre nho|con nho|cho be|thieu nhi|(?:con|be) (?:nha toi |minh )?\d{1,2} tuoi|ca nha|family|kids?|children|child)\b/.test(text);
+  const family = groups.some(group => /^(tre|be|kid|child)/.test(group[2])) || /\b(cho (ca )?gia dinh|tre em|tre nho|con nho|cho be|thieu nhi|(?:con|be) (?:nha toi |minh )?\d{1,2} tuoi|ca nha|kids?|children|child)\b/.test(text);
   if (/\b(bo gioi han tuoi|khong can phim gia dinh)\b/.test(text)) delete p.family;
   else if (family) p.family = true;
   if (/\b(phim khac|doi phim|tat ca phim|moi phim|any movie|another movie)\b/.test(text)) {

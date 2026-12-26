@@ -5,6 +5,7 @@ import { interpret } from './interpret';
 import { similarTitles } from './movies';
 import { createSearch, type Offer } from './search';
 import { findAlternatives, type Alternative } from './alternatives';
+import { fetchCinemaGuideWithCards, getCinemaPoliciesForChat, type ChatCard } from './chatbotTools';
 
 export { meetsCriteria } from './search';
 
@@ -65,6 +66,62 @@ export const nonTicketTurn = (input: PlanInput) => {
 export const planVisit = async (input: PlanInput, now = new Date()) => {
   const social = nonTicketTurn(input);
   if (social) return social;
+  const rawNormalized = normalize(input.message);
+  // Offline/basic mode answers for cinema policies and catalog lists without
+  // overwriting ticket search flows or breaking existing interpret() contracts.
+  if (/\b(chinh sach|quy dinh|giu ghe (?:duoc )?bao lau|thoi gian giu ghe|phu thu|cong thanh toan|thanh toan bang gi|cach thanh toan|huy ve (?:nhu )?the nao|hoan tien (?:nhu )?the nao|dieu kien huy|dieu kien hoan|luat ghe le|toi da (?:may|bao nhieu) (?:ve|ghe))\b/.test(rawNormalized)) {
+    const policy = await getCinemaPoliciesForChat();
+    const payments = policy.paymentMethods.length ? policy.paymentMethods.join(', ') : 'Chưa kích hoạt cổng trực tuyến';
+    const roomLines = policy.roomSurcharges.map(r => `${r.name} (+${r.surchargeVND.toLocaleString('vi-VN')}đ)`).join(', ');
+    const seatLines = policy.seatSurcharges.map(s => `${s.name} (+${s.surchargeVND.toLocaleString('vi-VN')}đ)`).join(', ');
+    const message = [
+      '**Chính sách đặt vé tại NexCinema:**',
+      `- **Giữ ghế:** Tối đa **${policy.holdMinutes} phút**, tối đa **${policy.maxSeatsPerBooking} người/lần**.`,
+      `- **Luật ghế lẻ:** ${policy.seatGapRule}`,
+      `- **Thanh toán:** ${payments}.`,
+      `- **Hủy / hoàn tiền:** Gửi yêu cầu trong mục **Vé của tôi** trước giờ chiếu ít nhất **${policy.refundCutoffMinutes} phút** (khi vé chưa soát); admin duyệt & hoàn tiền thủ công.`,
+      ...(roomLines ? [`- **Phụ thu phòng:** ${roomLines}.`] : []),
+      ...(seatLines ? [`- **Phụ thu ghế:** ${seatLines}.`] : []),
+    ].join('\n');
+    return {
+      replyOnly: true as const,
+      message,
+      preferences: input.preferences,
+      offers: [] as Offer[],
+    };
+  }
+  const wantsComingSoon = /\b(phim sap chieu|sap khoi chieu|sap ra mat|coming soon)\b/.test(rawNormalized)
+    && !/\b(ve|ghe|suat|gia|luc|\d+h)\b/.test(rawNormalized);
+  const wantsNowShowingList = /\b(rap (?:minh )?(?:dang )?chieu (?:nhung )?phim gi|co (?:nhung )?phim gi|danh sach phim|dang chieu phim gi|phim nao dang chieu|phim dang chieu)\b/.test(rawNormalized)
+    && !/\b(ve|ghe|suat|gia|luc|\d+h)\b/.test(rawNormalized);
+  if (wantsComingSoon || wantsNowShowingList) {
+    const mode = wantsComingSoon ? 'coming_soon' : 'upcoming';
+    const { llmData, cards } = await fetchCinemaGuideWithCards(mode, undefined, now);
+    if (!llmData.movies.length) {
+      return {
+        replyOnly: true as const,
+        message: wantsComingSoon
+          ? 'Hiện tại rạp chưa có phim sắp khởi chiếu mới.'
+          : 'Hiện tại rạp chưa có suất chiếu sắp tới.',
+        preferences: input.preferences,
+        offers: [] as Offer[],
+        cards: [] as ChatCard[],
+      };
+    }
+    const header = wantsComingSoon
+      ? `**Phim sắp khởi chiếu tại NexCinema (${llmData.count} phim):**`
+      : `**Phim đang chiếu tại NexCinema (${llmData.count} phim):**`;
+    const bullets = llmData.movies.slice(0, 6).map(m =>
+      `- **${m.title}** (${m.genres}, ${m.rating}, ${m.minutes} phút)${'releaseDate' in m && m.releaseDate ? ` — KC ${m.releaseDate}` : ''}`,
+    );
+    return {
+      replyOnly: true as const,
+      message: [header, ...bullets].join('\n'),
+      preferences: input.preferences,
+      offers: [] as Offer[],
+      cards,
+    };
+  }
   const { today, time } = clockAtCinema(now);
   const titles = await ticketTitles();
   const { preferences, notice, reviewOnly, question, likeSelection } = interpret(input, titles, today);

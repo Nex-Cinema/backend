@@ -224,31 +224,102 @@ describe('read-only ticket concierge with the real seat inventory', () => {
     process.env.NEX_REALTIME_API_KEY = 'mock-provider-secret';
     const input = { message: 'Phim này bao nhiêu tiền?', choices: [showId] };
     const context = { history: [{ role: 'user', text: 'Cánh Buồm có hay không?' }] };
-    const talk = (token: string) => request(app).post(route + '/chat').set('Authorization', 'Bearer ' + token).send({ input, context });
+    const talk = (token?: string) => {
+      const req = request(app).post(route + '/chat');
+      if (token) req.set('Authorization', 'Bearer ' + token);
+      return req.send({ input, context });
+    };
     const remote = jest.spyOn(globalThis, 'fetch').mockImplementation(() => { throw Error('network disabled'); });
-    for (const endpoint of ['/preview-call','/preview-chat','/chat']) {
+    for (const endpoint of ['/preview-call', '/preview-chat']) {
       await request(app).post(route + endpoint).set('X-Nex-Preview', '0'.repeat(64)).send({}).expect(401);
     }
+    // Invalid Bearer token must still return 401 so FE can refresh.
+    await talk('invalid-token').expect(401);
+    // ADMIN remains blocked with 403.
     await talk(admin).expect(403);
     expect(remote).not.toHaveBeenCalled();
-    const output = (item: object) => new Response(JSON.stringify({ output: [item] }));
-    const spoken = (text: string) => output({ type: 'message', content: [{ type: 'output_text', text }] });
+
+    const output = (items: object[]) => new Response(JSON.stringify({ output: items }));
+    const spoken = (text: string) => output([{ type: 'message', content: [{ type: 'output_text', text }] }]);
+
+    // Guest CAN chat using public tools only (no get_my_bookings tool exposed).
     remote.mockResolvedValueOnce(spoken('Mình nghe đây!'));
-    const hello = await talk(customer).expect(200);
-    expect(hello.body.data.replyOnly).toBe(true);
-    expect(hello.body.data.offers).toEqual([]);
-    remote.mockResolvedValueOnce(output({ type: 'function_call', name: 'find_tickets', call_id: 'test',
-      arguments: JSON.stringify({ message: 'Giá vé phim Cánh Buồm', period: 'evening' }) }))
-      .mockResolvedValueOnce(spoken('Hai chỗ hết 190 nghìn đồng.'));
+    const guestHello = await talk().expect(200);
+    expect(guestHello.body.data.replyOnly).toBe(true);
+    const guestSent = JSON.parse(String(remote.mock.calls.at(-1)?.[1]?.body));
+    expect(guestSent.tools.map((t: { name: string }) => t.name)).not.toContain('get_my_bookings');
+    expect(guestSent.tools.map((t: { name: string }) => t.name)).toContain('get_cinema_policies');
+    expect(guestSent.tools.map((t: { name: string }) => t.name)).toContain('get_movie_detail');
+
+    // Customer gets reasoning + function_call carried over cleanly with store: false.
+    remote.mockResolvedValueOnce(output([
+      { type: 'reasoning', id: 'rs_test_1', summary: [] },
+      { type: 'function_call', id: 'fc_test_1', name: 'find_tickets', call_id: 'test',
+        arguments: JSON.stringify({ message: 'Giá vé phim Cánh Buồm', period: 'evening' }) },
+    ]))
+      .mockResolvedValueOnce(spoken('Hai chỗ hết **190 nghìn đồng**.'));
     const quoted = await talk(customer).expect(200);
-    expect(quoted.body.data.message).toContain('190 nghìn');
+    expect(quoted.body.data.message).toContain('**190 nghìn đồng**');
     expect(quoted.body.data.offers[0].total).toBe(190000);
     const body = String(remote.mock.calls.at(-1)?.[1]?.body);
+    const parsedFollow = JSON.parse(body);
+    expect(parsedFollow.input.some((i: { type: string; id?: string }) => i.type === 'reasoning' && i.id === 'rs_test_1')).toBe(true);
+    expect(parsedFollow.input.some((i: { type: string; id?: string }) => i.type === 'function_call' && i.id === 'fc_test_1')).toBe(true);
     expect(body).toContain('190000');
     expect(body).not.toContain(showId);
     expect(body).not.toMatch(/secret|accessToken|seatId|MaGhe|showtimeId/);
-    expect(JSON.parse(body).store).toBe(false);
+    expect(parsedFollow.store).toBe(false);
     process.env.NEX_REALTIME_API_KEY = '';
+  });
+
+  it('exposes coming_soon guide, policies, movie detail and anonymized customer bookings without PII', async () => {
+    process.env.NEX_REALTIME_API_KEY = 'mock-provider-secret';
+    try {
+      const futureDay = new Date(Date.now() + 20 * 86400_000).toISOString().slice(0, 10);
+      await createTestMovie({
+        TenPhim: 'Phim Sắp Tới Test',
+        TheLoai: 'Bí ẩn',
+        NgayKhoiChieu: new Date(futureDay),
+        NgayKetThuc: null,
+        NoiDung: '<p>Một bí ẩn chưa lời giải.</p>',
+      });
+      const guide = await request(app).get(route + '/movies?day=coming_soon').expect(200);
+      expect(guide.body.data.movies).toContainEqual(expect.objectContaining({ title: 'Phim Sắp Tới Test' }));
+
+      const remote = jest.spyOn(globalThis, 'fetch');
+      const output = (items: object[]) => new Response(JSON.stringify({ output: items }));
+      const spoken = (text: string) => output([{ type: 'message', content: [{ type: 'output_text', text }] }]);
+
+      // get_cinema_policies
+      remote.mockResolvedValueOnce(output([{ type: 'function_call', name: 'get_cinema_policies', call_id: 'p1', arguments: '{}' }]))
+        .mockResolvedValueOnce(spoken('Rạp giữ ghế 10 phút.'));
+      const polRes = await request(app).post(route + '/chat').send({
+        input: { message: 'Chính sách giữ ghế?' }, context: { history: [] },
+      }).expect(200);
+      expect(polRes.body.data.message).toContain('10 phút');
+      expect(String(remote.mock.calls.at(-1)?.[1]?.body)).toContain('refundCutoffMinutes');
+
+      // get_movie_detail returns card for FE without internal IDs sent to LLM
+      remote.mockResolvedValueOnce(output([{ type: 'function_call', name: 'get_movie_detail', call_id: 'd1', arguments: JSON.stringify({ title: 'Cánh Buồm' }) }]))
+        .mockResolvedValueOnce(spoken('Cánh Buồm là phim phiêu lưu.'));
+      const detRes = await request(app).post(route + '/chat').send({
+        input: { message: 'Chi tiết phim Cánh Buồm' }, context: { history: [] },
+      }).expect(200);
+      expect(detRes.body.data.cards?.[0]).toMatchObject({ type: 'movie', movie: { title: 'Cánh Buồm' } });
+      expect(String(remote.mock.calls.at(-1)?.[1]?.body)).not.toMatch(/MaPhim|MaTaiKhoan/);
+
+      // get_my_bookings works for CUSTOMER and strips IDs/QR/PII from LLM payload
+      remote.mockResolvedValueOnce(output([{ type: 'function_call', name: 'get_my_bookings', call_id: 'b1', arguments: JSON.stringify({ filter: 'all' }) }]))
+        .mockResolvedValueOnce(spoken('Bạn chưa có vé nào.'));
+      const bkRes = await request(app).post(route + '/chat').set('Authorization', 'Bearer ' + customer).send({
+        input: { message: 'Xem vé của tôi' }, context: { history: [] },
+      }).expect(200);
+      expect(bkRes.body.data.message).toContain('chưa có vé');
+      const bkSent = String(remote.mock.calls.at(-1)?.[1]?.body);
+      expect(bkSent).not.toMatch(/MaPhieuDat|MaTaiKhoan|QR_|SoTaiKhoan|email/i);
+    } finally {
+      process.env.NEX_REALTIME_API_KEY = '';
+    }
   });
 
   it('uses verified new facts for a chat correction without the rejected film or prior chat', async () => {

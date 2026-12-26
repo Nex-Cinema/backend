@@ -13,6 +13,21 @@ const alternateTitles: [string, string[]][] = [
   ['Dune: Part Two', ['hanh tinh cat phan hai', 'hanh tinh cat', 'dune 2', 'dune hai', 'dune']],
   ['Interstellar', ['ho den tu than', 'xuyen khong gian']],
   ['The Lion King', ['vua su tu', 'lion king']],
+  ['Coco', ['hoi ngo dieu ky']],
+  ['Your Name', ['ten cau la gi', 'kimi no na wa']],
+  ['The Conjuring', ['am anh kinh hoang', 'conjuring']],
+  ['La La Land', ['nhung ke kho mo']],
+  ['The Dark Knight', ['ky si bong dem', 'batman', 'dark knight']],
+  ['Avatar: The Way of Water', ['avatar 2', 'avatar dong chay cua nuoc', 'dong chay cua nuoc', 'the way of water']],
+  ['Top Gun: Maverick', ['phi cong sieu dang', 'top gun', 'maverick']],
+  ['A Quiet Place', ['vung dat cam lang', 'quiet place']],
+  ['Suzume', ['khoa chat cua nao suzume', 'suzume no tojimari']],
+  ['Kung Fu Panda 4', ['gau truc kung fu 4', 'gau truc kung fu', 'kung fu panda']],
+  ['Deadpool & Wolverine', ['deadpool va wolverine', 'deadpool', 'wolverine']],
+  ['Toy Story 4', ['cau chuyen do choi 4', 'cau chuyen do choi', 'toy story']],
+  ['Zootopia 2', ['phi vu dong troi 2', 'phi vu dong troi', 'zootopia']],
+  ['Joker', ['ga he']],
+  ['Oppenheimer', ['cha de bom nguyen tu']],
 ];
 const localNames = new Map(alternateTitles.map(([title, names]) => [normalize(title), names]));
 
