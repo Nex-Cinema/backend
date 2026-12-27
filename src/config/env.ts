@@ -49,6 +49,7 @@ export const env = {
   SMTP_USER: process.env.SMTP_USER,
   SMTP_PASS: process.env.SMTP_PASS,
   SMTP_FROM: process.env.SMTP_FROM || process.env.SMTP_USER || 'UIT Cinema <no-reply@uitcinema.com>',
+  BOOKING_RECEIPT_EMAIL_ENABLED: process.env.BOOKING_RECEIPT_EMAIL_ENABLED !== 'false',
   BOOKING_CALENDAR_EMAIL_ENABLED: process.env.BOOKING_CALENDAR_EMAIL_ENABLED !== 'false',
 
   // PayOS

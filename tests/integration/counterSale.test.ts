@@ -99,6 +99,19 @@ describe('Admin counter sale', () => {
     });
     expect(response.body.data.QRPayload).toBe(`QR_${response.body.data.MaPhieuDat}`);
 
+    const receiptUrl = `/api/v1/admin/ban-ve-tai-quay/${response.body.data.MaPhieuDat}/bien-nhan`;
+    const print = await request(app).get(receiptUrl).query({ format: 'print' })
+      .set('Authorization', `Bearer ${adminToken}`).expect(200);
+    expect(print.body.data).toMatchObject({
+      method: 'Tiền mặt', amount: 70000, qr: response.body.data.QRPayload, channel: 'TAI_QUAY',
+    });
+    expect(JSON.stringify(print.body.data)).not.toContain('0900000000');
+    expect(print.headers['cache-control']).toContain('no-store');
+    await request(app).get(receiptUrl).set('Authorization', `Bearer ${adminToken}`)
+      .expect(200).expect('Content-Type', /application\/pdf/);
+    await request(app).get(receiptUrl).set('Authorization', `Bearer ${customerToken}`).expect(403);
+    expect(await prisma.thuBienNhan.count()).toBe(0);
+
     const bookings = await prisma.$queryRaw<Array<{ MaKhachHang: string | null; KenhDat: string; TenKhachHangTaiQuay: string }>>`
       SELECT MaKhachHang, KenhDat, TenKhachHangTaiQuay
       FROM phieu_dat_ve
@@ -189,6 +202,8 @@ describe('Admin counter sale', () => {
     expect(res.body.data.payment?.checkoutUrl).toBe('https://pay.payos.vn/web/mock-counter-payos');
 
     const maPhieuDat = res.body.data.MaPhieuDat as string;
+    await request(app).get(`/api/v1/admin/ban-ve-tai-quay/${maPhieuDat}/bien-nhan`)
+      .set('Authorization', `Bearer ${adminToken}`).expect(404);
     const past = new Date(Date.now() - 5000);
     await prisma.phieuDatVe.update({ where: { MaPhieuDat: maPhieuDat }, data: { HetHanLuc: past } });
     await prisma.gheSuatChieu.update({ where: { MaGheSuatChieu: payosSeatId }, data: { ThoiGianGiuGhe: past } });

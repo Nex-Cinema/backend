@@ -26,7 +26,7 @@ export interface IBookingDomainService {
    */
   confirmBookingFromPayment(
     tx: Prisma.TransactionClient,
-    params: { maPhieuDat: string; maTaiKhoan: string | null; now: Date },
+    params: { maPhieuDat: string; maTaiKhoan: string | null; maGiaoDich?: string; now: Date },
   ): Promise<ConfirmBookingResult>;
 
   /**

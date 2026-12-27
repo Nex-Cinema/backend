@@ -7,7 +7,7 @@ import {
   startReleaseExpiredSeatHoldsJob,
   stopReleaseExpiredSeatHoldsJob,
 } from './jobs/releaseExpiredSeatHolds.job';
-import { startBookingCalendarMailJob, stopBookingCalendarMailJob } from './jobs/bookingCalendarMail.job';
+import { startBookingMailJob, stopBookingMailJob } from './jobs/bookingMail.job';
 import { ensureDemoBookingData } from './modules/booking';
 import { closeSeatRealtime, initSeatRealtime } from './realtime';
 
@@ -52,7 +52,7 @@ const gracefulShutdown = async (signal: string): Promise<void> => {
     await closeSeatRealtime();
     await closeHttpServer(activeServer);
     activeServer = undefined;
-    await Promise.all([stopReleaseExpiredSeatHoldsJob(), stopBookingCalendarMailJob()]);
+    await Promise.all([stopReleaseExpiredSeatHoldsJob(), stopBookingMailJob()]);
     await prisma.$disconnect();
     console.log('✅ Đã ngắt kết nối Prisma');
     process.exit(0);
@@ -87,7 +87,7 @@ const startServer = async (): Promise<void> => {
 
     if (env.NODE_ENV !== 'test') {
       startReleaseExpiredSeatHoldsJob();
-      startBookingCalendarMailJob();
+      startBookingMailJob();
     }
     console.log('');
     console.log('🎬 ================================================');
@@ -106,7 +106,7 @@ const startServer = async (): Promise<void> => {
   } catch (error) {
     console.error('❌ Không thể khởi động máy chủ:', error);
     await closeHttpServer(server);
-    await Promise.all([stopReleaseExpiredSeatHoldsJob(), stopBookingCalendarMailJob()]);
+    await Promise.all([stopReleaseExpiredSeatHoldsJob(), stopBookingMailJob()]);
     activeServer = undefined;
     await prisma.$disconnect();
     process.exit(1);

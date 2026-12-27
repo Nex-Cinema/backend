@@ -40,6 +40,7 @@ describe('PR P2 unified payment confirmation & late payment handling (real MySQL
     SMTP_PASS: env.SMTP_PASS,
     SMTP_FROM: env.SMTP_FROM,
     BOOKING_CALENDAR_EMAIL_ENABLED: env.BOOKING_CALENDAR_EMAIL_ENABLED,
+    BOOKING_RECEIPT_EMAIL_ENABLED: env.BOOKING_RECEIPT_EMAIL_ENABLED,
     PAYOS_CLIENT_ID: env.PAYOS_CLIENT_ID,
     PAYOS_API_KEY: env.PAYOS_API_KEY,
     PAYOS_CHECKSUM_KEY: env.PAYOS_CHECKSUM_KEY,
@@ -160,6 +161,7 @@ describe('PR P2 unified payment confirmation & late payment handling (real MySQL
     mutableEnv.SMTP_PASS = 'test';
     mutableEnv.SMTP_FROM = 'NexCinema <cinema@example.test>';
     mutableEnv.BOOKING_CALENDAR_EMAIL_ENABLED = true;
+    mutableEnv.BOOKING_RECEIPT_EMAIL_ENABLED = true;
     mutableEnv.PAYOS_CLIENT_ID = 'test-payos-client-id';
     mutableEnv.PAYOS_API_KEY = 'test-payos-api-key';
     mutableEnv.PAYOS_CHECKSUM_KEY = 'test-payos-checksum-key';
@@ -246,6 +248,9 @@ describe('PR P2 unified payment confirmation & late payment handling (real MySQL
     expect(custRes.status).toBe(200);
     expect(counterRes.status).toBe(200);
 
+    expect(await prisma.thuBienNhan.findMany()).toMatchObject([{
+      MaPhieuDat: cust.booking.MaPhieuDat, MaGiaoDich: cust.transaction.MaGiaoDich, DaGuiLuc: null,
+    }]);
     expect(await prisma.thuMoiLich.findMany()).toMatchObject([{
       MaPhieuDat: cust.booking.MaPhieuDat,
       Email: 'pay_confirm_cust_a@test.com',
@@ -306,6 +311,7 @@ describe('PR P2 unified payment confirmation & late payment handling (real MySQL
 
     expect([r1.status, r2.status, r3.status]).toEqual([200, 200, 200]);
     expect(await prisma.thuMoiLich.count({ where: { MaPhieuDat: fixture.booking.MaPhieuDat } })).toBe(1);
+    expect(await prisma.thuBienNhan.count({ where: { MaPhieuDat: fixture.booking.MaPhieuDat } })).toBe(1);
 
     const tx = await prisma.giaoDich.findUniqueOrThrow({ where: { MaGiaoDich: fixture.transaction.MaGiaoDich } });
     const bk = await prisma.phieuDatVe.findUniqueOrThrow({ where: { MaPhieuDat: fixture.booking.MaPhieuDat } });
@@ -398,6 +404,8 @@ describe('PR P2 unified payment confirmation & late payment handling (real MySQL
     expect(failSeat.TrangThai).toBe('TRONG');
     expect(await prisma.thuMoiLich.count({ where: { MaPhieuDat: successFixture.booking.MaPhieuDat } })).toBe(1);
     expect(await prisma.thuMoiLich.count({ where: { MaPhieuDat: failFixture.booking.MaPhieuDat } })).toBe(0);
+    expect(await prisma.thuBienNhan.count({ where: { MaPhieuDat: successFixture.booking.MaPhieuDat } })).toBe(1);
+    expect(await prisma.thuBienNhan.count({ where: { MaPhieuDat: failFixture.booking.MaPhieuDat } })).toBe(0);
   });
 
   it('handles Late Payment Case 1 (HET_HAN booking, seat re-held by Customer B) without touching seats and creates 1 refund', async () => {
@@ -430,6 +438,7 @@ describe('PR P2 unified payment confirmation & late payment handling (real MySQL
 
     for (const fixture of [payosLate, vnpayLate]) {
       expect(await prisma.thuMoiLich.count({ where: { MaPhieuDat: fixture.booking.MaPhieuDat } })).toBe(0);
+      expect(await prisma.thuBienNhan.count({ where: { MaPhieuDat: fixture.booking.MaPhieuDat } })).toBe(0);
       const tx = await prisma.giaoDich.findUniqueOrThrow({ where: { MaGiaoDich: fixture.transaction.MaGiaoDich } });
       const bk = await prisma.phieuDatVe.findUniqueOrThrow({ where: { MaPhieuDat: fixture.booking.MaPhieuDat } });
       const st = await prisma.gheSuatChieu.findUniqueOrThrow({ where: { MaGheSuatChieu: fixture.seat.MaGheSuatChieu } });

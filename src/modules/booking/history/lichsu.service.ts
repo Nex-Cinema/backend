@@ -1,4 +1,4 @@
-import type { ThuMoiLich } from '@prisma/client';
+import type { ThuBienNhan, ThuMoiLich } from '@prisma/client';
 import { calendarUid } from '../calendar/calendarEvent';
 import { identityQueries } from '../../identity';
 import {
@@ -22,6 +22,11 @@ function ticketInvitation(row: Pick<ThuMoiLich, 'MaLoiMoi' | 'NguoiGui' | 'DaMoi
     UID: calendarUid(row.MaLoiMoi, row.NguoiGui),
     TrangThai: row.DaMoiLuc ? 'DA_GUI' : row.ThuLaiLuc ? 'CHO_GUI' : 'KHONG_GUI',
   };
+}
+
+function receiptMailStatus(row: Pick<ThuBienNhan, 'DaGuiLuc' | 'ThuLaiLuc'> | null) {
+  if (!row) return null;
+  return row.DaGuiLuc ? 'DA_GUI' : row.ThuLaiLuc ? 'CHO_GUI' : 'KHONG_GUI';
 }
 
 const refundDeadline = (show?: { NgayChieu: Date; GioChieu: Date }) => show
@@ -79,6 +84,7 @@ export const getLichSuGiaoDich = async (
       DaCheckIn: p.DaCheckIn,
       GiaLap: simulated(p.GiaoDichs),
       LoiMoiLich: ticketInvitation(p.ThuMoiLich),
+      TrangThaiGuiBienNhan: receiptMailStatus(p.ThuBienNhan),
       HanHuyVe: refundDeadline(suatChieu),
       SoLuongVe: p.ChiTietDatVes.length,
       SoLuongKhach: p.ChiTietDatVes.reduce((sum, ct) => sum + ct.GheSuatChieu.Ghe.SucChua, 0),
@@ -131,6 +137,7 @@ export const getChiTietLichSu = async (maPhieuDat: string, maTaiKhoan: string) =
     DaCheckIn: booking.DaCheckIn,
     GiaLap: simulated(booking.GiaoDichs),
     LoiMoiLich: ticketInvitation(booking.ThuMoiLich),
+    TrangThaiGuiBienNhan: receiptMailStatus(booking.ThuBienNhan),
     HanHuyVe: refundDeadline(booking.ChiTietDatVes[0]?.GheSuatChieu?.SuatChieu),
     ThoiGianCheckIn: booking.ThoiGianCheckIn,
     TongTien: Number(booking.TongTien),

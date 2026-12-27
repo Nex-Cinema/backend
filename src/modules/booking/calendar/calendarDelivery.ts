@@ -4,7 +4,7 @@ import { milliseconds } from '../../../shared/time';
 import { formatSeatLabel } from '../../../utils/seatPricing';
 import { combineShowtimeDateTime } from '../../../utils/showtimeDateTime';
 import { buildTicketMail, type TicketEvent } from './calendarEvent';
-import { type CalendarMailer, isMailbox } from './calendarMail';
+import { type BookingMailer, isMailbox } from '../bookingMail';
 
 const RETRY_MINUTES = [1, 5, 15, 60];
 const LEASE_MS = milliseconds.minutes(2);
@@ -77,7 +77,7 @@ const due = (now: Date, organizer: string): Prisma.ThuMoiLichWhereInput => ({
   OR: [{ KhoaDen: null }, { KhoaDen: { lte: now } }],
 });
 
-async function deliver(bookingId: string, mailer: CalendarMailer): Promise<void> {
+async function deliver(bookingId: string, mailer: BookingMailer): Promise<void> {
   const now = new Date();
   const lease = new Date(now.getTime() + LEASE_MS);
   const claim = await prisma.thuMoiLich.updateMany({
@@ -126,7 +126,7 @@ async function deliver(bookingId: string, mailer: CalendarMailer): Promise<void>
   }
 }
 
-export async function processBookingCalendarMail(mailer: CalendarMailer): Promise<void> {
+export async function processBookingCalendarMail(mailer: BookingMailer): Promise<void> {
   const pending = await prisma.thuMoiLich.findMany({
     where: due(new Date(), mailer.organizer),
     select: { MaPhieuDat: true },

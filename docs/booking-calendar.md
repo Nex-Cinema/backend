@@ -4,9 +4,11 @@ Một đơn online có thể có nhiều ghế. Sau khi NexCinema xác nhận th
 
 Khách chọn **Có** (Yes) để nhận lịch. Nếu ứng dụng thư không hiện nút, khách có thể mở `NexCinema.ics`. Thao tác trên lịch chỉ thay đổi lịch cá nhân. Khách vẫn cần yêu cầu hoàn vé trong NexCinema. Khi rạp duyệt hoàn và hủy vé đã gửi thư, hệ thống gửi bản hủy của chính sự kiện đó.
 
+Biên nhận PDF và QR vào rạp được gửi trong một [thư riêng](booking-receipts.md). Khách có thể chia sẻ thư mời lịch mà không chuyển tiếp mã vào rạp.
+
 ## Cài đặt
 
-1. Cập nhật schema MySQL trước khi chạy bản backend mới. Bảng `thu_moi_lich` được dùng cả khi xem lịch sử vé.
+1. Cập nhật schema MySQL trước khi chạy bản backend mới. Lịch sử vé cần cả hai bảng `thu_moi_lich` và `thu_bien_nhan`. Xem [trình tự cập nhật](booking-receipts.md) khi nâng cấp qua cả hai phiên bản.
    - Với cơ sở dữ liệu đã quản lý đầy đủ lịch sử Prisma, kiểm tra `npx prisma migrate status` rồi chạy `npx prisma migrate deploy`.
    - Với bản cục bộ dùng `db push` và đã có schema ngay trước thay đổi này, kiểm tra chênh lệch. Nếu chỉ thiếu bảng mới, áp dụng đúng một lần bằng `npx prisma db execute --schema prisma/schema.prisma --file prisma/migrations/20261226133000_booking_calendar_invites/migration.sql`.
    - Với cơ sở dữ liệu phát triển trống, dùng `npx prisma db push`. Các migration cũ trong kho bắt đầu từ một schema đã tồn tại.
@@ -25,7 +27,7 @@ BOOKING_CALENDAR_EMAIL_ENABLED=true
 3. Đặt `SMTP_PASS` trong kho bí mật của máy chủ hoặc `.env` riêng. Cổng 587 yêu cầu STARTTLS, cổng 465 dùng `SMTP_SECURE=true`. Địa chỉ `SMTP_FROM` là người tổ chức và phải trùng địa chỉ thực tế mà máy chủ gửi đi. Duy trì địa chỉ này tới khi các suất đã đặt kết thúc để gửi được bản hủy. Với Gmail, xem [hướng dẫn về tài khoản hỗ trợ mật khẩu ứng dụng](https://support.google.com/accounts/answer/185833?hl=vi) và [xác thực tên miền gửi thư](https://support.google.com/a/answer/81126?hl=vi).
 4. Chạy `npm run prisma:generate` và `npm run build`, sau đó khởi động lại backend. Tác vụ gửi thư chạy cùng tiến trình máy chủ. Giao diện không cần khóa SMTP hay quyền đọc lịch của khách.
 
-Thiếu thông tin SMTP hoặc đặt `BOOKING_CALENDAR_EMAIL_ENABLED=false` sẽ ngừng tạo và gửi thư mời mới. Bản hủy của một thư đã gửi vẫn được ghi nhận để xử lý khi bật lại. Hệ thống bỏ qua đơn thanh toán mô phỏng, đơn tại quầy, ghế đang giữ, giao dịch thất bại, thanh toán trễ bị từ chối và các đơn đã xác nhận từ trước khi bật tính năng. Khi dùng cổng sandbox, hãy cấu hình hộp thư thử nghiệm hoặc tắt gửi thư.
+Thiếu thông tin SMTP hoặc đặt `BOOKING_CALENDAR_EMAIL_ENABLED=false` sẽ ngừng tạo và gửi thư mời mới. Bản hủy của một thư đã gửi vẫn được ghi nhận để xử lý khi bật lại. Hệ thống bỏ qua đơn thanh toán mô phỏng, đơn tại quầy, ghế đang giữ, giao dịch thất bại, thanh toán trễ bị từ chối và các đơn đã xác nhận từ trước khi bật tính năng. Khi dùng cổng sandbox, hãy cấu hình hộp thư thử nghiệm hoặc tắt cả hai loại thư qua `BOOKING_CALENDAR_EMAIL_ENABLED=false` và `BOOKING_RECEIPT_EMAIL_ENABLED=false`.
 
 ## Kiểm tra và vận hành
 

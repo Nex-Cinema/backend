@@ -35,6 +35,7 @@ export const findBookingHistoryByCustomer = async (
     },
     include: {
       ThuMoiLich: { select: invitationFields },
+      ThuBienNhan: { select: { DaGuiLuc: true, ThuLaiLuc: true } },
       ChiTietDatVes: {
         include: {
           GheSuatChieu: {
@@ -94,6 +95,7 @@ export const findBookingDetailByCustomer = async (
     },
     include: {
       ThuMoiLich: { select: invitationFields },
+      ThuBienNhan: { select: { DaGuiLuc: true, ThuLaiLuc: true } },
       ChiTietDatVes: {
         include: {
           GheSuatChieu: {

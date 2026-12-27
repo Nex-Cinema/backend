@@ -305,6 +305,7 @@ model PhieuDatVe {
   ChiTietDatVes ChiTietDatVe[]
   GiaoDichs     GiaoDich[]
   ThuMoiLich    ThuMoiLich?
+  ThuBienNhan   ThuBienNhan?
 
   @@index([MaKhachHang])
   @@index([TrangThai, HetHanLuc])
@@ -329,6 +330,25 @@ model ThuMoiLich {
 
   @@index([ThuLaiLuc])
   @@map("thu_moi_lich")
+}
+
+// A separate outbox keeps the private admission QR out of calendar invitations.
+// Only newly settled online orders enqueue a message. Downloads do not need SMTP.
+model ThuBienNhan {
+  MaPhieuDat  String    @id @db.VarChar(36)
+  MaGiaoDich  String    @unique @db.VarChar(36)
+  Email       String    @db.VarChar(255)
+  NguoiGui    String    @db.VarChar(255)
+  NgayTao     DateTime  @default(now())
+  DaGuiLuc    DateTime?
+  SoLanThu    Int       @default(0)
+  ThuLaiLuc   DateTime?
+  KhoaDen     DateTime?
+
+  PhieuDatVe PhieuDatVe @relation(fields: [MaPhieuDat], references: [MaPhieuDat], onDelete: Cascade)
+
+  @@index([ThuLaiLuc])
+  @@map("thu_bien_nhan")
 }
 
 model ChiTietDatVe {

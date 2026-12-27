@@ -1,6 +1,6 @@
 import nodemailer from 'nodemailer';
 import { buildTicketMail, type TicketEvent } from '../../src/modules/booking/calendar/calendarEvent';
-import { calendarSettings, isMailbox } from '../../src/modules/booking/calendar/calendarMail';
+import { calendarSettings, isMailbox } from '../../src/modules/booking/bookingMail';
 import { combineShowtimeDateTime } from '../../src/utils/showtimeDateTime';
 
 const event: TicketEvent = {

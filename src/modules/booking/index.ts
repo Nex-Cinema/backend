@@ -16,5 +16,7 @@ export type {
 export { bookingDomainService, emitSeatStatusChanged } from './bookingDomain.service';
 
 export { default as assistantRouter } from './assistant/routes';
-export { createCalendarMailer } from './calendar/calendarMail';
+export { createBookingMailer } from './bookingMail';
+export { processBookingReceiptMail } from './receipt/receiptDelivery';
+export { counterReceiptRouter } from './receipt/receipt.routes';
 export { processBookingCalendarMail } from './calendar/calendarDelivery';

@@ -140,6 +140,7 @@ export const processPaymentConfirmation = async (
         const effectiveAccountId =
           params.maTaiKhoan ?? currentTx.PhieuDatVe.KhachHang?.MaTaiKhoan ?? null;
         const confirmResult = await domainService.confirmBookingFromPayment(tx, {
+          maGiaoDich: currentTx.MaGiaoDich,
           maPhieuDat: currentTx.MaPhieuDat,
           maTaiKhoan: effectiveAccountId,
           now,

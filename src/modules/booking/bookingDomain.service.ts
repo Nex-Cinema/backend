@@ -6,6 +6,7 @@ import { BadRequestError, NotFoundError } from '../../utils/errors';
 import { combineShowtimeDateTime } from '../../utils/showtimeDateTime';
 import { seatHoldOperations } from '../showtime';
 import type { ConfirmBookingResult, IBookingDomainService } from './bookingDomain.types';
+import { queueReceipt } from './receipt/receiptQueue';
 import { queueTicketCancellation, queueTicketInvitation } from './calendar/calendarQueue';
 import { lockBookingTransactionsAndHeaders } from './reservation/datve.repository';
 
@@ -151,7 +152,7 @@ const evaluatePendingBookingForConfirmation = (
 
 const confirmBookingFromPayment = async (
   tx: Prisma.TransactionClient,
-  params: { maPhieuDat: string; maTaiKhoan: string | null; now: Date },
+  params: { maPhieuDat: string; maTaiKhoan: string | null; maGiaoDich?: string; now: Date },
 ): Promise<ConfirmBookingResult> => {
   await lockBookingTransactionsAndHeaders(tx, [params.maPhieuDat]);
 
@@ -184,6 +185,9 @@ const confirmBookingFromPayment = async (
   const customer = check.booking.KhachHang;
   if (confirmed && check.booking.KenhDat === 'TRUC_TUYEN' && customer?.KhaDung && customer.TaiKhoan.KhaDung) {
     await queueTicketInvitation(tx, params.maPhieuDat, customer.TaiKhoan.Email, params.now);
+    if (params.maGiaoDich) {
+      await queueReceipt(tx, params.maPhieuDat, params.maGiaoDich, customer.TaiKhoan.Email, params.now);
+    }
   }
   return confirmed
     ? { outcome: 'CONFIRMED', seatIds }

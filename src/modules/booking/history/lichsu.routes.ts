@@ -1,3 +1,4 @@
+import { downloadCustomerReceipt } from '../receipt/receipt.routes';
 import { Router } from 'express';
 import * as lichSuController from './lichsu.controller';
 import { validate } from '../../../middlewares/validate.middleware';
@@ -32,6 +33,14 @@ router.get(
   requireRoles(Role.CUSTOMER),
   validate(maPhieuDatParamSchema, 'params'),
   lichSuController.getChiTietLichSu,
+);
+
+router.get(
+  '/:maPhieuDat/bien-nhan',
+  authMiddleware,
+  requireRoles(Role.CUSTOMER),
+  validate(maPhieuDatParamSchema, 'params'),
+  downloadCustomerReceipt,
 );
 
 export default router;

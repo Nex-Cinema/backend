@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { calendarSettings, isMailbox } from './calendarMail';
+import { calendarSettings, isMailbox } from '../bookingMail';
 
 // Record the invite in the payment transaction. SMTP runs only after commit.
 export async function queueTicketInvitation(
