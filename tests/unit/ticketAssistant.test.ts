@@ -122,6 +122,11 @@ describe('cinema language and local time', () => {
     expect(parse('Phim hoạt hình, ghế B3 B4', pinned).preferences.places).toEqual(['B3', 'B4']);
   });
 
+  it.each(['2 vé phim sau tuần này', 'phim trước Tết', 'phim sau tháng này', 'phim sau năm mới',
+    'phim sau lễ', 'phim trước bữa tối'])('does not turn a date or meal into a movie title: %s', query => {
+    expect(parse(query).preferences.unknownTitle).toBeUndefined();
+  });
+
   it('keeps an unresolved title until the user explicitly changes it', () => {
     const first = parse('2 vé phim Avatar', { movieId: 'a' }).preferences;
     expect(first).toEqual({ unknownTitle: 'Avatar', people: 2 });

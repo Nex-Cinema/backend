@@ -91,7 +91,7 @@ export const requestedTitle = (message: string) => {
   const second = normalized[position + 2];
   const possibleName = /^(phim|film|movie)$/.test(normalized[position]) &&
     /^(tren|duoi|truoc|sau)$/.test(first) && second && !nonTitle.test(second) && !trailer.test(second) &&
-    !/^(man|phong|ung|app|web|day|mang|netflix|menu|danh|he|gio|mat|khi|nay|do|kia)$/.test(second);
+    !/^(man|phong|ung|app|web|day|mang|netflix|menu|danh|he|gio|mat|khi|nay|do|kia|tuan|thang|le|tet|bua)$/.test(second);
   const parts: string[] = [];
   for (let i = position + 1; i < words.length && parts.length < 10; i++) {
     const word = normalized[i];
