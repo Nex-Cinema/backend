@@ -147,6 +147,15 @@ describe('🎟️ Seat Map and Hold Integration Tests', () => {
   });
 
   describe('🔍 GET /api/v1/suat-chieu/:maSuatChieu/ghe', () => {
+    it('returns the current film and both trailer sources on the seat map', async () => {
+      const source = '/trailers/feature.mp4';
+      await prisma.phim.update({ where: { MaPhim: movie.MaPhim }, data: { Trailer3D: source } });
+      const res = await request(app).get(`/api/v1/suat-chieu/${showtime.MaSuatChieu}/ghe`).expect(200);
+      expect(res.body.data.Phim).toMatchObject({
+        MaPhim: movie.MaPhim, Trailer3D: source, Trailer: movie.Trailer,
+      });
+    });
+
     it('should return seat map with calculated prices and hide MaTaiKhoanGiu', async () => {
       const res = await request(app).get(`/api/v1/suat-chieu/${showtime.MaSuatChieu}/ghe`);
 

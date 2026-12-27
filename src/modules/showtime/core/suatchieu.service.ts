@@ -682,6 +682,8 @@ export const getSeatMap = async (maSuatChieu: string) => {
       TenPhim: sc.Phim.TenPhim,
       ThoiLuong: sc.Phim.ThoiLuong,
       GioiHanTuoi: sc.Phim.GioiHanTuoi,
+      Trailer: sc.Phim.Trailer,
+      Trailer3D: sc.Phim.Trailer3D,
     },
     PhongChieu: { MaPhongChieu: sc.PhongChieu.MaPhong, TenPhong: sc.PhongChieu.TenPhong },
     LoaiPhong: {

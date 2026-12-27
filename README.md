@@ -65,3 +65,11 @@ The project uses a feature-based architecture. Each business feature is placed i
 Main modules include identity, catalog, cinema, showtime, booking, billing, admission, reporting, and operational settings.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the dependency rules and folder structure.
+
+### Trailer on the 3D cinema screen
+
+The additive migration `20261227154000_add_auditorium_trailer` adds a nullable `phim.Trailer3D` column and corrects the mistyped Parasite YouTube ID only when the old value matches exactly. For an existing database managed by Prisma Migrate, run `npx prisma migrate deploy` and generate the client with `npm run prisma:generate` before starting this build. For a local database initialized with `db push` and no migration history, apply the new SQL once against that existing schema. Do not reseed an existing installation.
+
+Admin movie creation and updates accept an optional public HTTPS URL ending in `.mp4` or `.webm`, or a local frontend path such as `/trailers/feature.mp4`. Omit `Trailer3D` on update to keep the current source. Send `null` to clear it. `Trailer` remains the independent YouTube link. Never put credentials or private download tokens in public movie data.
+
+The seat map at `GET /api/v1/suat-chieu/:id/ghe` exposes both fields in `Phim`. Serve the media from the frontend or a CDN supporting browser CORS and byte ranges. The booking API and the voice assistant do not proxy the file. See the frontend's `docs/3D_AUDITORIUM.md` for controls, failure handling and tests.

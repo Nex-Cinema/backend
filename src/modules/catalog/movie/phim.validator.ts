@@ -1,5 +1,18 @@
 import { z } from 'zod';
 
+// Public files only. The server never fetches media or resolves a YouTube URL.
+const projectionSource = z.string().trim().max(2048).refine(value => {
+  if (/^\/trailers\/[\w-][\w.-]*\.(mp4|webm)$/i.test(value)) return true;
+  try {
+    const url = new URL(value);
+    return /^https:\/\//i.test(value) && !/[\\\s#]/.test(value)
+      && !url.username && !url.password && /\.(mp4|webm)$/i.test(url.pathname)
+      && !/(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be)$/i.test(url.hostname);
+  } catch {
+    return false;
+  }
+}, 'Trailer 3D cần URL HTTPS trực tiếp đến tệp MP4, WebM hoặc đường dẫn /trailers/ten-phim.mp4.').nullish();
+
 // ========================
 // Allowed values
 // ========================
@@ -66,6 +79,7 @@ export const createPhimSchema = z
       .string({ required_error: 'Trailer là bắt buộc' })
       .min(1, 'Trailer không được để trống'),
 
+    Trailer3D: projectionSource,
     HinhAnh: z
       .string()
       .max(500, 'Đường dẫn hình ảnh tối đa 500 ký tự')
@@ -153,6 +167,7 @@ export const updatePhimSchema = z
       .min(1, 'Trailer không được để trống')
       .optional(),
 
+    Trailer3D: projectionSource,
     HinhAnh: z
       .string()
       .max(500, 'Đường dẫn hình ảnh tối đa 500 ký tự')
