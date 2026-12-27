@@ -12,6 +12,7 @@ import {
 } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import { calculateSeatPrice } from '../src/utils/seatPricing';
+import { SAMPLE_PROJECTION } from '../src/shared/sampleProjection';
 
 const prisma = new PrismaClient();
 
@@ -134,6 +135,7 @@ interface MovieSeed {
   rating: GioiHanTuoi;
   overview: string;
   trailer: string;
+  trailer3D?: string;
   poster: string;
   nowShowing: boolean;
 }
@@ -504,6 +506,22 @@ async function createManyInChunks<T>(
 }
 
 async function main() {
+  // Patch only known seed rows and only blank sources. Run this before any
+  // settings, account or ticket operations so it is safe to repeat.
+  if (process.argv.includes('--trailers-only')) {
+    if (process.argv.includes('--reset')) throw new Error('Không thể dùng --trailers-only cùng --reset.');
+    const results = await prisma.$transaction(MOVIES.map(movie => prisma.phim.updateMany({
+      where: {
+        TenPhim: movie.title,
+        Trailer: movie.trailer,
+        OR: [{ Trailer3D: null }, { Trailer3D: '' }],
+      },
+      data: { Trailer3D: movie.trailer3D ?? SAMPLE_PROJECTION },
+    })));
+    console.log(`Đã bổ sung nguồn chiếu 3D cho ${results.reduce((total, row) => total + row.count, 0)} phim.`);
+    return;
+  }
+
   console.log('🌱 Bắt đầu seed dữ liệu NexCinema...');
 
   // Always ensure operational & gateway settings exist.
@@ -755,6 +773,7 @@ async function main() {
         GioiHanTuoi: m.rating,
         NoiDung: m.overview,
         Trailer: m.trailer,
+        Trailer3D: m.trailer3D ?? SAMPLE_PROJECTION,
         HinhAnh: m.poster,
         KhaDung: true,
       },

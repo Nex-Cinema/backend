@@ -73,3 +73,7 @@ The additive migration `20261227154000_add_auditorium_trailer` adds a nullable `
 Admin movie creation and updates accept an optional public HTTPS URL ending in `.mp4` or `.webm`, or a local frontend path such as `/trailers/feature.mp4`. Omit `Trailer3D` on update to keep the current source. Send `null` to clear it. `Trailer` remains the independent YouTube link. Never put credentials or private download tokens in public movie data.
 
 The seat map at `GET /api/v1/suat-chieu/:id/ghe` exposes both fields in `Phim`. Serve the media from the frontend or a CDN supporting browser CORS and byte ranges. The booking API and the voice assistant do not proxy the file. See the frontend's `docs/3D_AUDITORIUM.md` for controls, failure handling and tests.
+
+The 24 seed titles have individual YouTube links. Set `trailer3D` on a `MovieSeed` to use a film-specific file. The default `/trailers/nex-orbit.mp4` is a silent original sample served by the frontend and labeled **Phim mẫu**.
+
+To fill missing projection links on an existing development database after the migration, run `npm run prisma:seed -- --trailers-only`. It only matches seed titles with the same YouTube URL and a null or empty `Trailer3D`. It preserves existing media, accounts, bookings and showtimes. Do not combine it with `--reset`.
