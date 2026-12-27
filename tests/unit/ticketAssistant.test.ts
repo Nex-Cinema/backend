@@ -151,6 +151,35 @@ describe('cinema language and local time', () => {
     expect(parse('Bắt đầu lại', changed).preferences).toEqual({ people: 2 });
   });
 
+  it.each([
+    ['Avengers Doomsday', 'doom', 2],
+    ['ba vé Avengers Ngày tận thế', 'doom', 3],
+    ['Không phải Endgame, cho mình Doomsday', 'doom', 2],
+    ['Avengers 5 ghế đôi', 'doom', 2],
+    ['Avengers: Endgame', 'endgame', 2],
+    ['Dune 3 ghế đôi', 'third', 2],
+    ['Dune 3 ghế C3 C4', 'third', 2],
+    ['Hành tinh cát phần ba', 'third', 2],
+    ['Dune Part Three', 'third', 2],
+    ['Dune 3, 3 vé', 'third', 3],
+    ['2 vé Dune 3 ghế giữa', 'third', 2],
+    ['Dune 2', 'second', 2],
+  ] as const)('resolves the right sequel and ticket count for %s', (message, movieId, people) => {
+    const catalogue = [
+      { id: 'endgame', title: 'Avengers: Endgame' }, { id: 'doom', title: 'Avengers: Doomsday' },
+      { id: 'second', title: 'Dune: Part Two' }, { id: 'third', title: 'Dune: Part Three' },
+    ];
+    const result = interpret({ message, preferences: {}, choices: [], narrate: false }, catalogue, today);
+    expect(result.preferences).toMatchObject({ movieId, people });
+  });
+
+  it('searches the two releases by their Vietnamese titles and short names', () => {
+    expect(aliasesMatching('Dune 3')).toEqual(['Dune: Part Three']);
+    expect(aliasesMatching('Hành tinh cát phần 3')).toEqual(['Dune: Part Three']);
+    expect(aliasesMatching('Avengers Ngày Tận Thế')).toEqual(['Avengers: Doomsday']);
+    expect(aliasesMatching('Doomsday')).toEqual(['Avengers: Doomsday']);
+  });
+
   it('grounds shortlist and similarity matches in explicit movie records', () => {
     expect(aliasesMatching('Người nhện')).toEqual(['Spider-Man: No Way Home']);
     expect(aliasesMatching('Hanh tinh cat')).toContain('Dune: Part Two');

@@ -74,6 +74,12 @@ Admin movie creation and updates accept an optional public HTTPS URL ending in `
 
 The seat map at `GET /api/v1/suat-chieu/:id/ghe` exposes both fields in `Phim`. Serve the media from the frontend or a CDN supporting browser CORS and byte ranges. The booking API and the voice assistant do not proxy the file. See the frontend's `docs/3D_AUDITORIUM.md` for controls, failure handling and tests.
 
-The 24 seed titles have individual YouTube links. Set `trailer3D` on a `MovieSeed` to use a film-specific file. The default `/trailers/nex-orbit.mp4` is a silent original sample served by the frontend and labeled **Phim mẫu**.
+The 26 seed titles have individual YouTube links. Set `trailer3D` on a `MovieSeed` to use a film-specific file. The default `/trailers/nex-orbit.mp4` is a silent original sample served by the frontend and labeled **Phim mẫu**.
 
 To fill missing projection links on an existing development database after the migration, run `npm run prisma:seed -- --trailers-only`. It only matches seed titles with the same YouTube URL and a null or empty `Trailer3D`. It preserves existing media, accounts, bookings and showtimes. Do not combine it with `--reset`.
+
+### Adding the two releases to an existing demo
+
+Run `npm run prisma:seed -- --add-releases` after the trailer migration. The command adds [Avengers: Doomsday](https://www.galaxycine.vn/dat-ve/avengers-doomsday/) and [Dune: Part Three](https://www.galaxycine.vn/dat-ve/dune-3/) if missing. It skips matches by normalized title or trailer, including hidden films. For each new title it looks for up to three free dates in the next ten days in the seeded rooms, leaving 15 minutes between shows. A full calendar or a custom room name can leave a film without screenings. Check the reported count before testing seat selection.
+
+Fresh installations use the normal full seed with 20 current and six upcoming titles. Release windows, prices and screenings are relative demo data. The new entries use Vietnamese posters and the official [Marvel](https://www.youtube.com/watch?v=irVNGjRFZGk) and [Warner Bros.](https://www.youtube.com/watch?v=NdvqHc56lE0) trailers.
