@@ -68,6 +68,8 @@ describe('cinema language and local time', () => {
     ['Inside Out 3', { unknownTitle: 'Inside Out 3' }],
     ['Inside Out 2, 3 vé', { movieId: 'a', people: 3 }],
     ['phim Cánh Buồmm', { unknownTitle: 'Cánh Buồmm' }],
+    ['Tìm hai vé, ghế giữa, xem phim trên xe.', { unknownTitle: 'trên xe', people: 2, position: 'center' }],
+    ['2 vé phim Dưới Biển', { unknownTitle: 'Dưới Biển', people: 2 }],
     ['phim Avatar, 2 vé', { unknownTitle: 'Avatar', people: 2 }],
     ['2 vé phim Avatar hàng C', { unknownTitle: 'Avatar', people: 2, row: 'C' }],
     ['I want to see Avatar', { unknownTitle: 'Avatar' }],
@@ -123,6 +125,9 @@ describe('cinema language and local time', () => {
   it('keeps an unresolved title until the user explicitly changes it', () => {
     const first = parse('2 vé phim Avatar', { movieId: 'a' }).preferences;
     expect(first).toEqual({ unknownTitle: 'Avatar', people: 2 });
+    for (const query of ['phim trên 90 phút', 'phim dưới 100k', 'phim sau 18 giờ', 'phim trên màn hình']) {
+      expect(parse(query).preferences.unknownTitle).toBeUndefined();
+    }
     expect(parse('Ngày mai', first).preferences.unknownTitle).toBe('Avatar');
     expect(parse('Inception', first).preferences).toEqual({ movieId: 'b', people: 2 });
     expect(parse('Phim khác', first).preferences).toEqual({ people: 2 });
