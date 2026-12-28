@@ -1,5 +1,5 @@
 const { existsSync } = require('node:fs');
-const { mkdir, readdir, readFile, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } = require('node:fs/promises');
 const { dirname, join, resolve } = require('node:path');
 const { parseArgs } = require('node:util');
 const { youtubeVideo } = require('./youtube-video.cjs');
@@ -64,24 +64,43 @@ async function processMovie(db, movie, {
   const existing = existsSync(file) ? await probe(file, true) : null;
   if (requireAudio && existing?.audio) await checkSound(file);
   const local = source && !/^[a-z]+:/i.test(source);
-  if (fromDB && !existing?.audio && !local) {
-    const name = movieKey(movie);
-    missingAudio?.push(name);
-    if (requireAudio) return 'missing original audio · ' + name + '.mp4 or ' + name + '.m4a';
-  }
   const upgrade = local && !existing?.audio && (fromDB || existing || /\.(?:m4a|mp3|aac|flac|wav|ogg|opus)$/i.test(source));
+  let upgradedYouTube = false;
   if (upgrade) {
     const id = youtubeId(movie.Trailer);
-    const makePicture = fromDB && id ? target => fetchVideo(id, target) : null;
+    const makePicture = fromDB && id
+      ? target => (fetchVideo === youtubeVideo ? fetchVideo(id, target, { requireAudio: false }) : fetchVideo(id, target))
+      : null;
     await addSound(source, file, { existing, dryRun, makePicture });
     if (dryRun) return 'would add local audio to ' + path;
-  } else if (!existing && fromDB) {
+  } else if (fromDB && (!existing || !existing.audio)) {
     const id = youtubeId(movie.Trailer);
     if (!id) {
-      throw Error('Not a matching YouTube URL. Use import for a direct video file.');
+      if (!existing) throw Error('Not a matching YouTube URL. Use import for a direct video file.');
+      const name = movieKey(movie);
+      missingAudio?.push(name);
+      if (requireAudio) return 'missing original audio · ' + name + '.mp4 or ' + name + '.m4a';
+    } else {
+      if (dryRun) return (existing ? 'would add audio to ' : 'would fetch ') + id + ' → ' + path;
+      if (existing) {
+        await mkdir(dirname(file), { recursive: true });
+        const stage = await mkdtemp(join(dirname(file), '.nex-fetch-'));
+        try {
+          const ready = join(stage, 'ready.mp4');
+          await fetchVideo(id, ready);
+          const checked = await probe(ready, true);
+          if (!checked.audio) throw Error('Downloaded trailer has no audio track.');
+          await checkSound(ready);
+          if ((await probe(file, true)).audio) throw Error('The destination now has audio. Kept the newer file.');
+          await rename(ready, file);
+          upgradedYouTube = true;
+        } finally {
+          await rm(stage, { recursive: true, force: true });
+        }
+      } else {
+        await fetchVideo(id, file);
+      }
     }
-    if (dryRun) return 'would fetch video only ' + id + ' → ' + path;
-    await fetchVideo(id, file);
   } else if (!existing) {
     if (!source) {
       if (current === path) throw Error('Missing linked MP4: ' + filename);
@@ -94,6 +113,7 @@ async function processMovie(db, movie, {
   }
   if (current === path) {
     if (upgrade) return 'added local audio to ' + path;
+    if (upgradedYouTube) return 'added audio to ' + path;
     if (!existing) return 'restored ' + path;
     return existing.audio ? 'already linked · audio present' : 'already linked · video only';
   }

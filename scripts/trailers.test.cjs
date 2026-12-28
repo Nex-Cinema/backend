@@ -116,27 +116,29 @@ test('import-missing reads the DB, reuses verified files and restores a missing 
   const db = catalog(movie);
   const messages = [];
   await execute(db, ['import-missing', '--dry-run', '--dir', dir], message => messages.push(message));
-  assert(messages.some(message => /would fetch video only Video-ID_01/.test(message)));
-  assert.match(messages.at(-1), /1 movie.*missing audio/);
+  assert(messages.some(message => /would fetch Video-ID_01 → \/trailers\/nex-Video-ID_01\.mp4/.test(message)));
   assert.deepEqual(await readdir(dir), []);
   const original = join(dir, 'original.mp4');
   execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'color=blue:size=160x90:rate=12',
-    '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', original]);
+    '-f', 'lavfi', '-i', 'anoisesrc=color=pink:amplitude=0.1:duration=1',
+    '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', original]);
   const { youtubeVideo } = require('./youtube-video.cjs');
   let requests = 0;
   const fake = async (program, args) => {
     requests++;
     assert.equal(program, 'yt-dlp');
     assert.equal(args.at(-1), 'https://www.youtube.com/watch?v=Video-ID_01');
-    assert.match(args[args.indexOf('--format') + 1], /^bestvideo\[acodec=none\]\[protocol=https\]/);
-    assert(args.includes('--ignore-config') && args.includes('--no-playlist'));
-    await writeFile(args[args.indexOf('--output') + 1], await readFile(original));
-    return { stdout: 'Video-ID_01 none 1' };
+    assert.match(args[args.indexOf('--format') + 1], /\+bestaudio/);
+    assert(args.includes('--js-runtimes') && args.includes('--ignore-config') && args.includes('--no-playlist'));
+    const target = args[args.indexOf('--output') + 1].replace('%(ext)s', 'mp4');
+    await writeFile(target, await readFile(original));
+    return { stdout: `Video-ID_01\tmp4a.40.2\t1\t${target}` };
   };
   const opts = { dir, fromDB: true, fetchVideo: (id, output) => youtubeVideo(id, output, fake) };
   assert.equal(await processMovie(db, movie, opts), 'linked ' + path);
   assert.equal(movie.Trailer3D, path);
   assert.equal(movie.Trailer, clip.Trailer);
+  assert.equal((await probe(join(dir, 'nex-Video-ID_01.mp4'), true)).audio, 'aac');
   await execute(db, ['import-missing', movie.MaPhim, '--dir', dir], quiet);
   assert.equal(requests, 1);
   movie.Trailer3D = null;
@@ -221,17 +223,50 @@ test('an original with sound replaces an earlier picture-only import, even if th
   assert.equal(row.Trailer3D, path);
 });
 
-test('audio-required mode reports the exact missing input and never downloads a silent replacement', async t => {
+test('youtube downloader rejects silent or audio-less streams and upgrades preexisting silent MP4s', async t => {
   const dir = await scratch(t);
-  const movie = { ...clip };
+  const { youtubeVideo } = require('./youtube-video.cjs');
+  const silent = join(dir, 'silent.mp4');
+  mediaFixture(['-f', 'lavfi', '-i', 'color=black:size=160x90:rate=12', '-f', 'lavfi', '-i',
+    'anullsrc=r=48000:cl=stereo', '-t', '1', '-c:v', 'libx264', '-c:a', 'aac'], silent);
+  const out = join(dir, 'nex-Video-ID_01.mp4');
+  await assert.rejects(youtubeVideo('Video-ID_01', out, async (_p, args) => {
+    const target = args[args.indexOf('--output') + 1].replace('%(ext)s', 'mp4');
+    await writeFile(target, await readFile(silent));
+    return { stdout: `Video-ID_01\tmp4a.40.2\t1\t${target}` };
+  }), /Audio is silent/);
+  await assert.rejects(youtubeVideo('Video-ID_01', out, async () => ({
+    stdout: 'Video-ID_01\tnone\t1\t/tmp/unused.mp4',
+  })), /No matching public video stream with audio/);
+
+  mediaFixture(['-f', 'lavfi', '-i', 'color=black:size=160x90:rate=12', '-t', '1', '-c:v', 'libx264'], out);
+  const audible = join(dir, 'audible.mp4');
+  mediaFixture(['-f', 'lavfi', '-i', 'color=red:size=160x90:rate=12', '-f', 'lavfi', '-i',
+    'anoisesrc=color=pink:amplitude=0.1:duration=1', '-t', '1', '-c:v', 'libx264', '-c:a', 'aac'], audible);
+  const movie = { ...clip, Trailer3D: path };
+  const status = await processMovie(catalog(movie), movie, {
+    dir,
+    fromDB: true,
+    fetchVideo: async (id, target) => youtubeVideo(id, target, async (_p, args) => {
+      const dl = args[args.indexOf('--output') + 1].replace('%(ext)s', 'mp4');
+      await writeFile(dl, await readFile(audible));
+      return { stdout: `${id}\tmp4a.40.2\t1\t${dl}` };
+    }),
+  });
+  assert.equal(status, 'added audio to ' + path);
+  assert.equal((await probe(out, true)).audio, 'aac');
+});
+
+test('audio-required mode reports missing audio for non-YouTube silent MP4s without originals', async t => {
+  const dir = await scratch(t);
+  const file = join(dir, 'nex-movie-local-film.mp4');
+  mediaFixture(['-f', 'lavfi', '-i', 'color=black:size=160x90:rate=12', '-t', '1', '-c:v', 'libx264'], file);
+  const movie = { ...clip, Trailer: null, Trailer3D: '/trailers/nex-movie-local-film.mp4' };
   const messages = [];
   const args = ['import-missing', '--require-audio', '--dir', dir, '--originals', join(dir, 'private')];
-  const db = catalog(movie);
-  await execute(db, [...args, '--dry-run'], quiet);
-  await assert.rejects(execute(db, args, line => messages.push(line)), /1 movie/);
-  assert(messages.some(line => line.includes('Video-ID_01.m4a')));
-  assert.deepEqual(movie, clip);
-  assert.deepEqual(await readdir(dir), []);
+  await assert.rejects(execute(catalog(movie), args, line => messages.push(line)), /1 movie/);
+  assert(messages.some(line => line.includes('movie-local-film.m4a')));
+  assert.equal((await probe(file, true)).audio, undefined);
 });
 
 test('audio-required mode checks the decoded audio in an existing MP4', async t => {
