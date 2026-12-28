@@ -6,8 +6,7 @@ const { youtubeVideo } = require('./youtube-video.cjs');
 const { addSound, checkSound, convert, downloadURL, probe } = require('./trailer-media.cjs');
 
 const root = resolve(__dirname, '..');
-const frontend = resolve(root, '../NexCinema-FE');
-const defaultDir = existsSync(join(frontend, 'public')) ? join(frontend, 'public/trailers') : join(root, 'storage/trailers');
+const frontendPublic = resolve(root, '../NexCinema-FE/public');
 const template = join(root, 'storage/trailer-sources.json');
 const sample = '/trailers/nex-orbit.mp4';
 const usage = [
@@ -144,18 +143,24 @@ async function execute(db, args, log = console.log) {
   if (params.length && !single && !(fromDB && params.length === 1)) throw Error(usage);
   if (values.manifest && (single || fromDB || command === 'sync')) throw Error(usage);
   const dryRun = Boolean(values['dry-run']);
-  const dir = resolve(values.dir || process.env.TRAILER_DIR || defaultDir);
+  const configuredDir = values.dir || process.env.TRAILER_DIR;
+  const dir = configuredDir
+    ? resolve(configuredDir)
+    : existsSync(frontendPublic) ? join(frontendPublic, 'trailers') : null;
+  if (!dir && command !== 'init') {
+    throw Error('Cannot find ../NexCinema-FE/public. Set TRAILER_DIR or --dir to the frontend public/trailers directory or the volume served at /trailers/.');
+  }
   const manifest = resolve(values.manifest || template);
   const movies = await db.phim.findMany({
     select: { MaPhim: true, TenPhim: true, Trailer: true, Trailer3D: true },
     orderBy: { TenPhim: 'asc' },
   });
-  log('Media directory: ' + dir);
+  if (dir) log('Media directory: ' + dir);
   const entries = movies.map(movie => ({ id: movieKey(movie), title: movie.TenPhim, source: '' }));
   if (command === 'init') {
     if (!dryRun) {
       await mkdir(dirname(manifest), { recursive: true });
-      await mkdir(dir, { recursive: true });
+      if (dir) await mkdir(dir, { recursive: true });
       if (existsSync(manifest)) throw Error('Source list exists. Use --manifest with a new path to keep your edits.');
       await writeFile(manifest, JSON.stringify(entries, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
     }

@@ -83,7 +83,7 @@ yt-dlp --version
 
 ### Release order
 
-Clone `backend/` and `NexCinema-FE/` into the same parent directory. While PRs #26 and [frontend #17](https://github.com/Nex-Cinema/NexCinema-FE/pull/17) are open, use `feat/voice-seat-preview` in both repos. After merging, use the branches that include those changes.
+On the deployer's machine, clone both repositories under any parent directory, naming the checkouts `backend/` and `NexCinema-FE/`. The installer resolves the media path relative to the backend checkout. While PRs #26 and [frontend #17](https://github.com/Nex-Cinema/NexCinema-FE/pull/17) are open, use `feat/voice-seat-preview` in both repos. After merging, use the branches that include those changes.
 
 On a new machine, copy each repo's `.env.example` to `.env` if it does not exist. Configure `DATABASE_URL`, `ACCESS_TOKEN_SECRET`, `REFRESH_TOKEN_SECRET`, `FRONTEND_URL` and `ALLOWED_ORIGINS` in the backend. Set `SEED_DEMO_DATA_ON_START=false` outside the local demo. Set `VITE_API_BASE_URL` before the frontend build, e.g. `/api/v1` when proxying the API on the same origin.
 
@@ -103,6 +103,8 @@ npm run prisma:generate
 - New production installation — restore the baseline and catalog from the deployment backup. The migrations in this checkout alone cannot create an empty production schema.
 
 **3. Prepare media and build both apps.** Start in `backend/` after the movie table contains the catalog. A new clone needs no manual MP4 copy when its authorized sources are available. A dry run previews the work without downloading media or changing records.
+
+For adjacent checkouts the command writes to `../NexCinema-FE/public/trailers/` on the deployer's machine. If the frontend is elsewhere or has another checkout name, set `TRAILER_DIR` in the backend `.env` to the frontend's actual `public/trailers/` directory. For a separate media volume, set it to that volume and serve the volume at `/trailers/`.
 
 ```sh
 npm run trailers:missing -- --dry-run
@@ -170,7 +172,7 @@ npm run trailers -- import
 
 The CLI validates files up to 512 MiB and creates fast-start H.264 MP4 up to 1080p with AAC when the input contains audio. Compatible streams are copied. The last step links the relative path in `Phim.Trailer3D` only if the movie still matches. Custom projections are preserved. Running the import again reuses verified files without fetching them. A failed conversion leaves the existing movie unchanged.
 
-For adjacent checkouts the default directory is `../NexCinema-FE/public/trailers/`. For a backend-only checkout it is `storage/trailers/`. Set `TRAILER_DIR` or use `--dir <path>` for a persistent volume served at `/trailers/` by the frontend. Keep the original `nex-orbit.mp4` alongside the imported files. Copy the files before building the frontend or mount the volume read-only in the static server. Keep the volume and the database in backups. The API needs no FFmpeg process during playback.
+For adjacent checkouts the default directory is `../NexCinema-FE/public/trailers/`. Without that sibling checkout, set `TRAILER_DIR` or use `--dir <path>` to point to the frontend's actual `public/trailers/` directory or a persistent volume served at `/trailers/`. Keep the original `nex-orbit.mp4` alongside the imported files. Copy the files before building the frontend or mount the volume read-only in the static server. Keep the volume and the database in backups. The API needs no FFmpeg process during playback.
 
 To move machines, restore the movie catalog, copy the trailers directory and run the following commands. No network download or reseed is required. For YouTube-backed movies the filename uses the stable video ID, for example `/trailers/nex-irVNGjRFZGk.mp4`. Movies without a YouTube ID use their movie UUID and need the same UUID on restore. Resolve duplicate matches before running the command. The dry run lists missing and existing files.
 
