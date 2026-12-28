@@ -78,6 +78,37 @@ The 26 seed titles have individual YouTube links. Set `trailer3D` on a `MovieSee
 
 To fill missing projection links on an existing development database after the migration, run `npm run prisma:seed -- --trailers-only`. It only matches seed titles with the same YouTube URL and a null or empty `Trailer3D`. It preserves existing media, accounts, bookings and showtimes. Do not combine it with `--reset`.
 
+### Import and move 3D trailers
+
+Run the CLI from the backend checkout with Node 20+, FFmpeg and ffprobe on PATH. It uses the configured Prisma database. Only supply local videos or direct HTTPS video downloads you have permission to project. YouTube watch links identify the movie for migration and remain available for playback. They are not download sources.
+
+For a single film, pass its YouTube ID or movie UUID, then a source file or direct download URL. For example, use a local file for Avengers: Doomsday.
+
+```sh
+npm run trailers -- import irVNGjRFZGk /path/to/doomsday.mov --dry-run
+npm run trailers -- import irVNGjRFZGk /path/to/doomsday.mov
+```
+
+For a batch, run `npm run trailers -- init` once. Edit the `source` fields in the generated, Git-ignored `storage/trailer-sources.json`. A source can be an absolute file path, a path relative to this list, or a direct HTTPS video URL. Keep signed links in this private file. Never put it in the public directory. Empty entries are skipped. Use `--manifest <path>` to create or use another list.
+
+```sh
+npm run trailers -- import --dry-run
+npm run trailers -- import
+```
+
+The CLI validates files up to 512 MiB and creates fast-start H.264 MP4 up to 1080p with AAC when the input contains audio. Compatible streams are copied. The last step links the relative path in `Phim.Trailer3D` only if the movie still matches. Custom projections are preserved. Running the import again reuses verified files without fetching them. A failed conversion leaves the existing movie unchanged.
+
+For adjacent checkouts the default directory is `../NexCinema-FE/public/trailers/`. For a backend-only checkout it is `storage/trailers/`. Set `TRAILER_DIR` or use `--dir <path>` for a persistent volume served at `/trailers/` by the frontend. Keep the original `nex-orbit.mp4` alongside the imported files. Copy the files before building the frontend or mount the volume read-only in the static server. Keep the volume and the database in backups. The API needs no FFmpeg process during playback.
+
+To move machines, restore the movie catalog, copy the trailers directory and run the following commands. No network download or reseed is required. For YouTube-backed movies the filename uses the stable video ID, for example `/trailers/nex-irVNGjRFZGk.mp4`. Movies without a YouTube ID use their movie UUID and need the same UUID on restore. Resolve duplicate matches before running the command. The dry run lists missing and existing files.
+
+```sh
+npm run trailers -- sync --dry-run
+npm run trailers -- sync
+```
+
+Run `node --test scripts/trailers.test.cjs` to verify the importer with generated media and an in-memory catalog.
+
 ### Adding the two releases to an existing demo
 
 Run `npm run prisma:seed -- --add-releases` after the trailer migration. The command adds [Avengers: Doomsday](https://www.galaxycine.vn/dat-ve/avengers-doomsday/) and [Dune: Part Three](https://www.galaxycine.vn/dat-ve/dune-3/) if missing. It skips matches by normalized title or trailer, including hidden films. For each new title it looks for up to three free dates in the next ten days in the seeded rooms, leaving 15 minutes between shows. A full calendar or a custom room name can leave a film without screenings. Check the reported count before testing seat selection.

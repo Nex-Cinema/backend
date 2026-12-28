@@ -1,0 +1,111 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { execFileSync } = require('node:child_process');
+const { mkdtemp, readFile, writeFile, readdir, rm } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { downloadURL, probe } = require('./trailer-media.cjs');
+const { execute, movieKey, processMovie } = require('./trailers.cjs');
+
+const clip = {
+  MaPhim: 'local-film', TenPhim: 'Fixture', Trailer: 'https://youtu.be/Video-ID_01',
+  Trailer3D: '/trailers/nex-orbit.mp4',
+};
+const path = '/trailers/nex-Video-ID_01.mp4';
+const quiet = () => {};
+async function scratch(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'nex-trailer-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+function catalog(movie) {
+  return { phim: {
+    findMany: async () => [{ ...movie }],
+    async updateMany({ where, data }) {
+      assert.deepEqual(Object.keys(data), ['Trailer3D']);
+      assert.deepEqual(Object.keys(where).sort(), ['MaPhim', 'Trailer', 'Trailer3D']);
+      if (!Object.entries(where).every(([k, v]) => movie[k] === v)) return { count: 0 };
+      Object.assign(movie, data);
+      return { count: 1 };
+    },
+  } };
+}
+
+test('stable file identity and direct download URLs only', () => {
+  for (const Trailer of [clip.Trailer, 'https://www.youtube.com/watch?v=Video-ID_01&t=31',
+    'https://www.youtube-nocookie.com/embed/Video-ID_01']) {
+    assert.equal(movieKey({ ...clip, Trailer }), 'Video-ID_01');
+    assert.throws(() => downloadURL(Trailer), /YouTube/);
+  }
+  assert.equal(movieKey({ ...clip, Trailer: null }), 'movie-local-film');
+  for (const source of ['http://example.com/a.mp4', 'https://user:pw@example.com/a', 'file:///path', 'https://i.googlevideo.com/a']) {
+    assert.throws(() => downloadURL(source));
+  }
+});
+
+test('empty manifests, dry runs and existing admin links perform no write', async t => {
+  const dir = await scratch(t);
+  const row = { ...clip };
+  const db = catalog(row);
+  const manifest = join(dir, 'private.json');
+  await execute(db, ['init', '--dir', dir, '--manifest', manifest], quiet);
+  const sources = JSON.parse(await readFile(manifest, 'utf8'));
+  assert.deepEqual(sources, [{ id: 'Video-ID_01', title: 'Fixture', source: '' }]);
+  await execute(db, ['import', '--dir', dir, '--manifest', manifest], quiet);
+  await execute(db, ['import', row.MaPhim, 'https://example.com/video.mov', '--dry-run', '--dir', dir], quiet);
+  assert.deepEqual(row, clip);
+  row.Trailer3D = 'https://example.com/existing.mp4';
+  await execute(db, ['import', 'Video-ID_01', 'no-such-file', '--dir', dir], quiet);
+  assert.equal(row.Trailer3D, 'https://example.com/existing.mp4');
+  assert.deepEqual(await readdir(dir), ['private.json']);
+});
+
+test('convert a direct WebM response, keep audio, migrate to a new UUID and retry offline', async t => {
+  const dir = await scratch(t);
+  const source = join(dir, 'fixture.webm');
+  execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=12',
+    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', '1', '-c:v', 'libvpx-vp9', '-speed', '6',
+    '-c:a', 'libopus', source]);
+  const row = { ...clip };
+  let calls = 0;
+  const request = async () => {
+    calls++;
+    return new Response(await readFile(source), { headers: { 'content-type': 'video/webm' } });
+  };
+  const opts = { dir, source: 'https://media.example/authorized?signature=private', request };
+  const db = catalog(row);
+  await processMovie(db, row, opts);
+  assert.equal(row.Trailer3D, path);
+  assert.equal(row.Trailer, clip.Trailer);
+  const output = join(dir, 'nex-Video-ID_01.mp4');
+  assert.equal((await probe(output, true)).audio, 'aac');
+  const data = await readFile(output);
+  assert(data.indexOf('moov') > 0 && data.indexOf('moov') < data.indexOf('mdat'));
+  await processMovie(db, row, opts);
+  assert.equal(calls, 1);
+  const migrated = { ...clip, MaPhim: 'other-uuid', Trailer3D: null };
+  await execute(catalog(migrated), ['sync', '--dir', dir, '--dry-run'], quiet);
+  assert.equal(migrated.Trailer3D, null);
+  await execute(catalog(migrated), ['sync', '--dir', dir], quiet);
+  assert.equal(migrated.Trailer3D, path);
+  assert.equal(migrated.Trailer, clip.Trailer);
+  const updated = { ...clip, Trailer3D: '/trailers/editor.mp4' };
+  await assert.rejects(processMovie(catalog(updated), clip, opts), /Movie changed/);
+  assert.equal(updated.Trailer3D, '/trailers/editor.mp4');
+});
+
+test('failures never link HTML, a redirect to a player, or a broken file', async t => {
+  const dir = await scratch(t);
+  const movie = { ...clip };
+  const db = catalog(movie);
+  for (const response of [new Response('<html>', { headers: { 'content-type': 'text/html' } }),
+    Response.redirect(clip.Trailer), new Response('invalid video')]) {
+    await assert.rejects(processMovie(db, movie, {
+      source: 'https://media.example/asset', dir, request: async () => response,
+    }));
+    assert.deepEqual(await readdir(dir), []);
+  }
+  await writeFile(join(dir, 'nex-Video-ID_01.mp4'), 'broken');
+  await assert.rejects(execute(db, ['sync', '--dir', dir], quiet));
+  assert.deepEqual(movie, clip);
+});
