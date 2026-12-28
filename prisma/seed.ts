@@ -12,6 +12,7 @@ import {
 } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import { calculateSeatPrice } from '../src/utils/seatPricing';
+import { SAMPLE_PROJECTION } from '../src/shared/sampleProjection';
 
 const prisma = new PrismaClient();
 
@@ -134,12 +135,46 @@ interface MovieSeed {
   rating: GioiHanTuoi;
   overview: string;
   trailer: string;
+  trailer3D?: string;
   poster: string;
   nowShowing: boolean;
 }
 
+// Runtime and age classification follow the Vietnamese theatrical listings.
+// The screening calendar below remains relative to the day the demo runs.
+const NEW_RELEASES: MovieSeed[] = [
+  {
+    title: 'Avengers: Doomsday',
+    duration: 150,
+    genres: 'Hành động, Khoa học viễn tưởng, Phiêu lưu',
+    startOffset: -10,
+    endOffset: 45,
+    director: 'Anthony Russo, Joe Russo',
+    cast: 'Robert Downey Jr., Pedro Pascal, Chris Hemsworth, Patrick Stewart, Chris Evans',
+    rating: GioiHanTuoi.C13,
+    overview: 'Khi Doctor Doom đe dọa nhiều thế giới cùng lúc, các Avengers phải tìm tiếng nói chung với những đồng minh đến từ các vũ trụ khác.',
+    trailer: 'https://www.youtube.com/watch?v=irVNGjRFZGk',
+    poster: 'https://image.tmdb.org/t/p/w500/inryWtGNy6AYmZgV8qhMF1F9YUY.jpg',
+    nowShowing: true,
+  },
+  {
+    title: 'Dune: Part Three',
+    duration: 150,
+    genres: 'Khoa học viễn tưởng, Phiêu lưu, Chính kịch',
+    startOffset: -12,
+    endOffset: 45,
+    director: 'Denis Villeneuve',
+    cast: 'Timothée Chalamet, Zendaya, Anya Taylor-Joy, Robert Pattinson, Jason Momoa',
+    rating: GioiHanTuoi.C16,
+    overview: 'Trên ngai hoàng đế, Paul Atreides phải đối diện với hệ quả của cuộc thánh chiến và một âm mưu có thể thay đổi vận mệnh của Chani lẫn Arrakis.',
+    trailer: 'https://www.youtube.com/watch?v=NdvqHc56lE0',
+    poster: 'https://image.tmdb.org/t/p/w500/dsxmCGa2gxxtHO20G3T6W5OgcXE.jpg',
+    nowShowing: true,
+  },
+];
+
 const MOVIES: MovieSeed[] = [
-  // 18 Now-Showing Movies (preserving all original Nex AI titles verbatim)
+  // Preserve existing movie indices used by the booking fixtures.
   {
     title: 'Avengers: Endgame',
     duration: 181,
@@ -192,7 +227,7 @@ const MOVIES: MovieSeed[] = [
     cast: 'Song Kang-ho, Lee Sun-kyun, Cho Yeo-jeong, Choi Woo-shik',
     rating: GioiHanTuoi.C18,
     overview: 'Một gia đình nghèo khéo léo lần lượt vào làm việc cho gia đình thượng lưu Park trước khi bí mật dưới tầng hầm phá vỡ tất cả.',
-    trailer: 'https://www.youtube.com/watch?v=SEUXfv875pk',
+    trailer: 'https://www.youtube.com/watch?v=SEUXfv87Wpk',
     poster: 'https://image.tmdb.org/t/p/w500/7IiTTgloJzvGI1TAYymCfbfl3vT.jpg',
     nowShowing: true,
   },
@@ -393,6 +428,8 @@ const MOVIES: MovieSeed[] = [
     nowShowing: true,
   },
 
+  ...NEW_RELEASES,
+
   // 6 Coming-Soon Movies
   {
     title: 'The Lion King',
@@ -503,7 +540,58 @@ async function createManyInChunks<T>(
   }
 }
 
+const basePriceByRoom: Record<SeatMapBlueprint['key'], number> = {
+  r2d: 70000,
+  r3d: 75000,
+  imax: 90000,
+  r4dx: 95000,
+};
+
+const movieData = (m: MovieSeed): Prisma.PhimCreateInput => ({
+  TenPhim: m.title,
+  ThoiLuong: m.duration,
+  TheLoai: m.genres,
+  NgayKhoiChieu: cinemaDate(m.startOffset),
+  NgayKetThuc: m.endOffset === null ? null : cinemaDate(m.endOffset),
+  DaoDien: m.director,
+  DienVien: m.cast,
+  GioiHanTuoi: m.rating,
+  NoiDung: m.overview,
+  Trailer: m.trailer,
+  Trailer3D: m.trailer3D ?? SAMPLE_PROJECTION,
+  HinhAnh: m.poster,
+  KhaDung: true,
+});
+
 async function main() {
+  if (process.argv.includes('--add-releases')) {
+    if (process.argv.includes('--reset') || process.argv.includes('--trailers-only')) {
+      throw new Error('Chạy --add-releases riêng để bảo toàn dữ liệu hiện có.');
+    }
+    const { addReleases } = await import('./addReleases');
+    const rooms = new Map(ROOM_BLUEPRINTS.map(room => [room.roomName, basePriceByRoom[room.key]]));
+    // The older 5×6 preview uses the same two formats under these names.
+    rooms.set('Phòng chiếu 01', basePriceByRoom.r2d);
+    rooms.set('Phòng chiếu 02 (IMAX)', basePriceByRoom.imax);
+    await addReleases(prisma, NEW_RELEASES.map(movieData), cinemaDate, showtimeClock, rooms);
+    return;
+  }
+  // Patch only known seed rows and only blank sources. Run this before any
+  // settings, account or ticket operations so it is safe to repeat.
+  if (process.argv.includes('--trailers-only')) {
+    if (process.argv.includes('--reset')) throw new Error('Không thể dùng --trailers-only cùng --reset.');
+    const results = await prisma.$transaction(MOVIES.map(movie => prisma.phim.updateMany({
+      where: {
+        TenPhim: movie.title,
+        Trailer: movie.trailer,
+        OR: [{ Trailer3D: null }, { Trailer3D: '' }],
+      },
+      data: { Trailer3D: movie.trailer3D ?? SAMPLE_PROJECTION },
+    })));
+    console.log(`Đã bổ sung nguồn chiếu 3D cho ${results.reduce((total, row) => total + row.count, 0)} phim.`);
+    return;
+  }
+
   console.log('🌱 Bắt đầu seed dữ liệu NexCinema...');
 
   // Always ensure operational & gateway settings exist.
@@ -739,26 +827,11 @@ async function main() {
   console.log(`✅ Đã tạo 4 Phòng chiếu & ${totalSeats} đơn vị ghế (có lối đi, VIP & Sweetbox)`);
 
   // ========================
-  // 4. 24 Phim (18 đang chiếu + 6 sắp chiếu)
+  // 4. Phim đang chiếu và sắp chiếu
   // ========================
   const createdMovies = [];
   for (const m of MOVIES) {
-    const movie = await prisma.phim.create({
-      data: {
-        TenPhim: m.title,
-        ThoiLuong: m.duration,
-        TheLoai: m.genres,
-        NgayKhoiChieu: cinemaDate(m.startOffset),
-        NgayKetThuc: m.endOffset === null ? null : cinemaDate(m.endOffset),
-        DaoDien: m.director,
-        DienVien: m.cast,
-        GioiHanTuoi: m.rating,
-        NoiDung: m.overview,
-        Trailer: m.trailer,
-        HinhAnh: m.poster,
-        KhaDung: true,
-      },
-    });
+    const movie = await prisma.phim.create({ data: movieData(m) });
     createdMovies.push({ ...movie, nowShowing: m.nowShowing });
   }
   const nowShowingMovies = createdMovies.filter((m) => m.nowShowing);
@@ -777,13 +850,6 @@ async function main() {
   }
 
   const roomKeys: SeatMapBlueprint['key'][] = ['r2d', 'imax', 'r3d', 'r4dx'];
-  const basePriceByRoom: Record<SeatMapBlueprint['key'], number> = {
-    r2d: 70000,
-    r3d: 75000,
-    imax: 90000,
-    r4dx: 95000,
-  };
-
   const showtimePlans: Omit<ShowtimeMeta, 'maSuatChieu'>[] = [];
 
   // Past 14 days: 2 showtimes/day = 28 showtimes
@@ -803,13 +869,19 @@ async function main() {
     }
   }
 
-  // Day 0 (today): 4 rooms × 2 slots (17:00, 20:45) + 2 late slots (22:45) = 10 showtimes
+  // The last two current titles are the new releases. Give each a matinee
+  // today and a bookable slot tomorrow even if this seed runs late at night.
+  const firstRelease = nowShowingMovies.length - NEW_RELEASES.length;
+  NEW_RELEASES.forEach((_, index) => {
+    showtimePlans.push({ dayOffset: 0, hour: 13, minute: 15, roomKey: roomKeys[index], movieIndex: firstRelease + index });
+  });
   roomKeys.forEach((roomKey, idx) => {
     showtimePlans.push({ dayOffset: 0, hour: 17, minute: 0, roomKey, movieIndex: idx % nowShowingMovies.length });
     showtimePlans.push({ dayOffset: 0, hour: 20, minute: 45, roomKey, movieIndex: (idx + 4) % nowShowingMovies.length });
   });
   showtimePlans.push({ dayOffset: 0, hour: 22, minute: 45, roomKey: 'r2d', movieIndex: 8 });
-  showtimePlans.push({ dayOffset: 0, hour: 22, minute: 45, roomKey: 'imax', movieIndex: 9 });
+  // The 20:45 IMAX showing lasts 125 minutes. Leave a cleanup interval.
+  showtimePlans.push({ dayOffset: 0, hour: 23, minute: 15, roomKey: 'imax', movieIndex: 9 });
 
   // Days 1..9: 4 rooms × 3 non-overlapping slots/day = 108 showtimes
   // (max duration 192m + 15m buffer = 207m < 225m slot spacing)
@@ -819,7 +891,7 @@ async function main() {
     [[9, 30], [17, 0], [20, 45]],
     [[13, 15], [17, 0], [20, 45]],
   ];
-  let upcomingCursor = 0;
+  let upcomingCursor = firstRelease;
   for (let d = 1; d <= 9; d += 1) {
     roomKeys.forEach((roomKey, rIdx) => {
       const triple = slotTriples[(d + rIdx) % slotTriples.length];

@@ -85,10 +85,17 @@ export const requestedTitle = (message: string) => {
   if (position < 0) return undefined;
   // “cạnh nhau” and “Cánh Buồm” share a first word after removing accents.
   if (/^canh (nhau|loi|ghe|man|ben|cua|toi|ban|minh)\b/.test(normalized.slice(position + 1).join(' '))) return undefined;
+  // A preposition can begin a title after an explicit film marker. Keep
+  // unrecognized names for clarification, but leave prices and rows as filters.
+  const first = normalized[position + 1];
+  const second = normalized[position + 2];
+  const possibleName = /^(phim|film|movie)$/.test(normalized[position]) &&
+    /^(tren|duoi|truoc|sau)$/.test(first) && second && !nonTitle.test(second) && !trailer.test(second) &&
+    !/^(man|phong|ung|app|web|day|mang|netflix|menu|danh|he|gio|mat|khi|nay|do|kia|tuan|thang|le|tet|bua)$/.test(second);
   const parts: string[] = [];
   for (let i = position + 1; i < words.length && parts.length < 10; i++) {
     const word = normalized[i];
-    if (!word || (!parts.length && nonTitle.test(word)) || (parts.length && trailer.test(word))) break;
+    if (!word || (!parts.length && !possibleName && nonTitle.test(word)) || (parts.length && trailer.test(word))) break;
     if (parts.length && /^\d+$/.test(word) && /^(?:nguoi|ghe|ve|gio|tickets?|people|seats?|pm|am)$/.test(normalized[i + 1] || '')) break;
     parts.push(words[i]);
     if (/[,;!?]$/.test(words[i])) break;

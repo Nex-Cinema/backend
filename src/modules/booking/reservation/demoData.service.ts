@@ -7,6 +7,7 @@ import {
 import prisma from '../../../config/prisma';
 import { calculateSeatPrice } from '../../../utils/seatPricing';
 import { hashPassword } from '../../../utils/password';
+import { SAMPLE_PROJECTION } from '../../../shared/sampleProjection';
 
 const DEMO_MOVIE_NAME = 'Nex Cinema E2E Demo';
 const DEMO_ROOM_NAME = 'Phòng Demo E2E · Couple 5x6';
@@ -172,6 +173,7 @@ export const ensureDemoBookingData = async (): Promise<void> => {
             GioiHanTuoi: GioiHanTuoi.P,
             NoiDung: 'Phim demo luôn khả dụng để kiểm thử toàn bộ luồng đặt vé.',
             Trailer: 'https://www.youtube.com/watch?v=TcMBFSGVi1c',
+            Trailer3D: SAMPLE_PROJECTION,
             HinhAnh: null,
           },
         });

@@ -120,6 +120,9 @@ describe('read-only ticket concierge with the real seat inventory', () => {
     const unknown = await query({ message: 'Ba vé phim Avatar' }).expect(200);
     expect(unknown.body.data.offers).toEqual([]);
     expect(unknown.body.data.alternatives[0].preferences).toEqual({ people: 3 });
+    const unclear = await query({ message: 'Tìm hai vé, ghế giữa, xem phim trên xe.' }).expect(200);
+    expect(unclear.body.data.offers).toEqual([]);
+    expect(unclear.body.data.heading).toBe('Kiểm tra tên phim');
     const typo = await query({ message: 'phim Cánh Buồmm' }).expect(200);
     expect(typo.body.data.offers).toEqual([]);
     expect(typo.body.data.alternatives[0].label).toEqual('Cánh Buồm');
@@ -442,6 +445,12 @@ describe('read-only ticket concierge with the real seat inventory', () => {
     });
     expect(select.parameters.required).toEqual(['action', 'labels']);
     expect(select.parameters.additionalProperties).toBe(false);
+    expect(select.parameters.properties.action.enum).toEqual(expect.arrayContaining([
+      'preview', 'view_left', 'view_right', 'view_forward', 'view_back', 'overview', 'top',
+      'lights_off', 'lights_on', 'audience_on', 'audience_off',
+    ]));
+    expect(session.instructions).toContain('preview_only');
+    expect(session.instructions).toContain('screenAngleDeg');
     expect(end.parameters.properties).toEqual({});
     expect(session.instructions).toContain('end_call');
     expect(session.instructions).toContain('select_seats');

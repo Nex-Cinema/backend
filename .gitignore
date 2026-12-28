@@ -31,6 +31,8 @@ prisma/migrations/*
 !prisma/migrations/20261221171500_foundation_booking_payment_contract/migration.sql
 !prisma/migrations/20261222161000_add_bao_tri_seat_status/
 !prisma/migrations/20261222161000_add_bao_tri_seat_status/migration.sql
+!prisma/migrations/20261227154000_add_auditorium_trailer/
+!prisma/migrations/20261227154000_add_auditorium_trailer/migration.sql
 
 # TypeScript
 *.tsbuildinfo
@@ -62,3 +64,8 @@ logs/
 # Local AI cache and Python tools
 __pycache__/
 .venv/
+
+# Local media manifests may contain signed download URLs.
+/storage/trailers/
+/storage/trailer-sources.json
+/storage/trailer-originals/

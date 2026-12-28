@@ -101,6 +101,7 @@ describe('🎬 Phim Integration Tests', () => {
         NgayKetThuc: '2026-07-01',
         GioiHanTuoi: GioiHanTuoi.C16,
         Trailer: 'https://youtube.com/new_movie',
+        Trailer3D: 'https://media.example.org/teasers/intro.mp4',
       };
 
       const res = await request(app)
@@ -118,6 +119,32 @@ describe('🎬 Phim Integration Tests', () => {
       });
       expect(dbMovie).toBeDefined();
       expect(dbMovie?.ThoiLuong).toBe(135);
+      expect(dbMovie?.Trailer3D).toBe(movieData.Trailer3D);
+    });
+
+    it('edits or clears the projected trailer without changing the existing YouTube link', async () => {
+      const movie = await createTestMovie();
+      const change = (data: object) => request(app)
+        .put(`/api/v1/admin/phim/${movie.MaPhim}`)
+        .set('Authorization', `Bearer ${adminToken}`).send(data);
+      const source = '/trailers/sample.webm';
+      await change({ Trailer3D: source }).expect(200);
+      const edited = await change({ TenPhim: 'New name' }).expect(200);
+      expect(edited.body.data).toMatchObject({ Trailer: movie.Trailer, Trailer3D: source });
+      const cleared = await change({ Trailer3D: null }).expect(200);
+      expect(cleared.body.data).toMatchObject({ Trailer: movie.Trailer, Trailer3D: null });
+    });
+
+    it('rejects embed pages, credentials and non-video paths in the projection field', async () => {
+      const movie = await createTestMovie();
+      for (const url of [
+        'javascript:demo.mp4', '//example.org/clip.mp4', '/trailers/../clip.mp4',
+        'https://u:p@example.org/file.mp4', 'https://youtube.com/watch?v=YoHD9XEInc0',
+        'http://example.org/clip.mp4', 'https://media.example.org/page.html?name=clip.webm',
+      ]) {
+        await request(app).put(`/api/v1/admin/phim/${movie.MaPhim}`)
+          .set('Authorization', `Bearer ${adminToken}`).send({ Trailer3D: url }).expect(422);
+      }
     });
 
     it('should block non-admin users from creating a movie', async () => {

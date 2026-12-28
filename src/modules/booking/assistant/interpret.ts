@@ -108,9 +108,12 @@ export const interpret = (input: PlanInput, titles: Title[], today: string): Int
   const edition = matched && differentEdition(input.message, matched);
   const movie = edition ? undefined : matched;
   const similar = /\b(phim tuong tu|tuong tu phim|phim giong|giong phim|giong nhu|phim nhu|more like|similar to|movies? like)\b/.test(text);
-  const couples = text.match(new RegExp(`\\b${numeral} (?:ghe doi|sweetbox|couple seats?)\\b`));
-  const party = text.match(new RegExp(`\\b${numeral} (?:ve|ghe|nguoi|ban|khach|tickets?|people|seats?|adults?)\\b`))
-    || text.match(new RegExp(`\\b(?:nhom|nhom co|nhom gom|gia dinh|for) ${numeral}\\b`));
+  // The 3 in “Dune 3 ghế đôi” belongs to the film. Exclude only the
+  // matched title from quantity parsing and preserve explicit counts outside it.
+  const quantities = selected ? words.slice(0, selected.start) + 'phim' + words.slice(selected.end) : text;
+  const couples = quantities.match(new RegExp(`\\b${numeral} (?:ghe doi|sweetbox|couple seats?)\\b`));
+  const party = quantities.match(new RegExp(`\\b${numeral} (?:ve|ghe|nguoi|ban|khach|tickets?|people|seats?|adults?)\\b`))
+    || quantities.match(new RegExp(`\\b(?:nhom|nhom co|nhom gom|gia dinh|for) ${numeral}\\b`));
   if (party) {
     const size = count(party[1]) * (couples && couples.index === party.index ? 2 : 1);
     if (size < 1 || size > MAX_SEATS_PER_BOOKING) return notice(`Bạn cần từ 1 đến ${MAX_SEATS_PER_BOOKING} chỗ cho mỗi lượt tìm. Hãy chia nhóm lớn thành các lượt nhỏ hơn.`);
@@ -122,7 +125,7 @@ export const interpret = (input: PlanInput, titles: Title[], today: string): Int
     if (size < 2 || size > MAX_SEATS_PER_BOOKING) return notice('Bạn chọn từ 1 đến 4 ghế đôi cho mỗi lượt tìm nhé.');
     p.people = size;
   }
-  const groups = [...text.matchAll(new RegExp(`\\b${numeral} (nguoi lon|tre em|tre nho|be|adults?|children|child|kids?)\\b`, 'g'))];
+  const groups = [...quantities.matchAll(new RegExp(`\\b${numeral} (nguoi lon|tre em|tre nho|be|adults?|children|child|kids?)\\b`, 'g'))];
   if (groups.length) {
     const total = groups.reduce((sum, group) => sum + count(group[1]), 0);
     if (total < 1 || total > MAX_SEATS_PER_BOOKING) return notice(`Mỗi lượt tìm tối đa ${MAX_SEATS_PER_BOOKING} người.`);

@@ -208,6 +208,7 @@ model Phim {
   GioiHanTuoi   GioiHanTuoi
   NoiDung       String?     @db.Text
   Trailer       String      @db.Text
+  Trailer3D     String?     @db.Text
   HinhAnh       String?     @db.VarChar(500)
   KhaDung       Boolean     @default(true)
   NgayTao       DateTime    @default(now())

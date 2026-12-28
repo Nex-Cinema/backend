@@ -142,6 +142,7 @@ export const taoPhim = async (input: CreatePhimInput): Promise<Phim> => {
     GioiHanTuoi: input.GioiHanTuoi,
     NoiDung: input.NoiDung ?? null,
     Trailer: input.Trailer,
+    Trailer3D: input.Trailer3D ?? null,
     HinhAnh: input.HinhAnh ?? null,
     KhaDung: input.KhaDung ?? true,
   });
@@ -267,6 +268,7 @@ export const capNhatPhim = async (
     ...(input.GioiHanTuoi !== undefined && { GioiHanTuoi: input.GioiHanTuoi }),
     ...(input.NoiDung !== undefined && { NoiDung: input.NoiDung }),
     ...(input.Trailer !== undefined && { Trailer: input.Trailer }),
+    ...(input.Trailer3D !== undefined && { Trailer3D: input.Trailer3D }),
     ...(input.HinhAnh !== undefined && { HinhAnh: input.HinhAnh }),
     ...(input.KhaDung !== undefined && { KhaDung: input.KhaDung }),
   });
