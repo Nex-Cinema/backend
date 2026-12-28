@@ -2,6 +2,7 @@ const { existsSync } = require('node:fs');
 const { mkdir, readFile, writeFile } = require('node:fs/promises');
 const { dirname, join, resolve } = require('node:path');
 const { parseArgs } = require('node:util');
+const { youtubeVideo } = require('./youtube-video.cjs');
 const { convert, downloadURL, probe } = require('./trailer-media.cjs');
 
 const root = resolve(__dirname, '..');
@@ -10,6 +11,7 @@ const defaultDir = existsSync(join(frontend, 'public')) ? join(frontend, 'public
 const template = join(root, 'storage/trailer-sources.json');
 const sample = '/trailers/nex-orbit.mp4';
 const usage = [
+  'npm run trailers:missing -- [videoId|movieId] [--dry-run]  # read Phim.Trailer directly',
   'npm run trailers -- init                         # prepare a private source list',
   'npm run trailers -- import <videoId|movieId> <file|https-url> [--dry-run]',
   'npm run trailers -- import [--manifest file] [--dry-run]',
@@ -17,20 +19,27 @@ const usage = [
   'Use --dir or TRAILER_DIR to select the folder served at /trailers/.',
 ].join('\n');
 
+// Read only an ID from the database. The downloader builds the canonical URL.
+function youtubeId(trailer) {
+  let url;
+  try { url = new URL(trailer); } catch { return null; }
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.port) return null;
+  const [, kind, part] = url.pathname.split('/');
+  const host = url.hostname.replace(/^(www|m)\./, '');
+  let id;
+  if (host === 'youtu.be') id = kind;
+  else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+    if (kind === 'watch') id = url.searchParams.get('v');
+    if (['shorts', 'embed', 'v', 'live'].includes(kind)) id = part;
+  }
+  return /^[\w-]{11}$/.test(id || '') ? id : null;
+}
+
 // The public YouTube ID survives a clean seed, unlike a local movie UUID.
 function movieKey({ Trailer, MaPhim }) {
-  try {
-    const url = new URL(Trailer);
-    const [, kind, part] = url.pathname.split('/');
-    const host = url.hostname.replace(/^(www|m)\./, '');
-    const id = host === 'youtu.be' ? kind
-      : ['youtube.com', 'youtube-nocookie.com'].includes(host)
-        ? kind === 'watch' ? url.searchParams.get('v')
-          : ['shorts', 'embed', 'v', 'live'].includes(kind) ? part : null
-        : null;
-    if (/^[\w-]{11}$/.test(id || '')) return id;
-  } catch { /* Legacy records may only have a local film ID. */ }
-  if (!/^[\w-]{1,36}$/.test(MaPhim)) throw Error('Invalid movie ID.');
+  const id = youtubeId(Trailer);
+  if (id) return id;
+  if (typeof MaPhim !== 'string' || !/^[\w-]{1,36}$/.test(MaPhim)) throw Error('Invalid movie ID.');
   return 'movie-' + MaPhim;
 }
 
@@ -42,14 +51,22 @@ function safeError(error) {
   return error.message.replace(/https?:\S+/gi, '[URL]');
 }
 
-async function processMovie(db, movie, { dir, source, dryRun, request }) {
+async function processMovie(db, movie, { dir, source, dryRun, request, fromDB, fetchVideo = youtubeVideo }) {
   const filename = 'nex-' + movieKey(movie) + '.mp4';
   const file = join(dir, filename);
   const path = '/trailers/' + filename;
   const current = movie.Trailer3D;
   if (current && current !== sample && current !== path) return 'kept custom projection';
-  if (existsSync(file)) {
+  const existing = existsSync(file);
+  if (existing) {
     await probe(file, true);
+  } else if (fromDB) {
+    const id = youtubeId(movie.Trailer);
+    if (!id) {
+      throw Error('Not a matching YouTube URL. Use import for a direct video file.');
+    }
+    if (dryRun) return 'would fetch video only ' + id + ' → ' + path;
+    await fetchVideo(id, file);
   } else if (!source) {
     if (current === path) throw Error('Missing linked MP4: ' + filename);
     return 'no file';
@@ -59,7 +76,7 @@ async function processMovie(db, movie, { dir, source, dryRun, request }) {
     if (dryRun) return 'would import ' + path;
     await convert(source, file, request);
   }
-  if (current === path) return 'already linked';
+  if (current === path) return existing ? 'already linked' : 'restored ' + path;
   if (dryRun) return 'would link ' + path;
   // Avoid replacing an edit made while FFmpeg was running. A verified file
   // remains usable by sync even if the DB is temporarily unavailable.
@@ -76,8 +93,11 @@ async function execute(db, args, log = console.log) {
     args, allowPositionals: true,
     options: { dir: { type: 'string' }, manifest: { type: 'string' }, 'dry-run': { type: 'boolean' } },
   });
-  if (!['init', 'import', 'sync'].includes(command) || (params.length && (command !== 'import' || params.length !== 2))
-    || (command === 'sync' && values.manifest) || (params.length && values.manifest)) throw Error(usage);
+  const fromDB = command === 'import-missing';
+  const single = command === 'import' && params.length === 2;
+  if (!['init', 'import', 'sync', 'import-missing'].includes(command)) throw Error(usage);
+  if (params.length && !single && !(fromDB && params.length === 1)) throw Error(usage);
+  if (values.manifest && (single || fromDB || command === 'sync')) throw Error(usage);
   const dryRun = Boolean(values['dry-run']);
   const dir = resolve(values.dir || process.env.TRAILER_DIR || defaultDir);
   const manifest = resolve(values.manifest || template);
@@ -101,7 +121,7 @@ async function execute(db, args, log = console.log) {
   let rows = entries;
   let base = process.cwd();
   if (params.length) {
-    rows = [{ id: params[0], source: params[1] }];
+    rows = [{ id: params[0], source: params[1] || '' }];
   } else if (command === 'import') {
     base = dirname(manifest);
     const parsed = JSON.parse(await readFile(manifest, 'utf8'));
@@ -127,7 +147,7 @@ async function execute(db, args, log = console.log) {
   let errors = 0;
   for (const { movie, input } of jobs) {
     try {
-      const status = await processMovie(db, movie, { dir, source: input, dryRun });
+      const status = await processMovie(db, movie, { dir, source: input, dryRun, fromDB });
       log(movie.TenPhim + ' · ' + status);
     } catch (error) {
       errors++;
@@ -135,7 +155,7 @@ async function execute(db, args, log = console.log) {
     }
   }
   if (errors) throw Error(errors + ' movie(s) failed. Successfully imported files were kept.');
-  if (!jobs.length) log('No sources supplied. Fill in source in ' + manifest);
+  if (!jobs.length) log(command === 'import' ? 'No sources supplied. Fill in source in ' + manifest : 'No movies in the catalog.');
 }
 
 async function main() {

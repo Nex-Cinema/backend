@@ -109,3 +109,57 @@ test('failures never link HTML, a redirect to a player, or a broken file', async
   await assert.rejects(execute(db, ['sync', '--dir', dir], quiet));
   assert.deepEqual(movie, clip);
 });
+
+test('import-missing reads the DB, reuses verified files and restores a missing linked file', async t => {
+  const dir = await scratch(t);
+  const movie = { ...clip };
+  const db = catalog(movie);
+  const messages = [];
+  await execute(db, ['import-missing', '--dry-run', '--dir', dir], message => messages.push(message));
+  assert.match(messages.at(-1), /would fetch video only Video-ID_01/);
+  assert.deepEqual(await readdir(dir), []);
+  const original = join(dir, 'original.mp4');
+  execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'color=blue:size=160x90:rate=12',
+    '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', original]);
+  const { youtubeVideo } = require('./youtube-video.cjs');
+  let requests = 0;
+  const fake = async (program, args) => {
+    requests++;
+    assert.equal(program, 'yt-dlp');
+    assert.equal(args.at(-1), 'https://www.youtube.com/watch?v=Video-ID_01');
+    assert.match(args[args.indexOf('--format') + 1], /^bestvideo\[acodec=none\]\[protocol=https\]/);
+    assert(args.includes('--ignore-config') && args.includes('--no-playlist'));
+    await writeFile(args[args.indexOf('--output') + 1], await readFile(original));
+    return { stdout: 'Video-ID_01 none 1' };
+  };
+  const opts = { dir, fromDB: true, fetchVideo: (id, output) => youtubeVideo(id, output, fake) };
+  assert.equal(await processMovie(db, movie, opts), 'linked ' + path);
+  assert.equal(movie.Trailer3D, path);
+  assert.equal(movie.Trailer, clip.Trailer);
+  await execute(db, ['import-missing', movie.MaPhim, '--dir', dir], quiet);
+  assert.equal(requests, 1);
+  movie.Trailer3D = null;
+  assert.equal(await processMovie(db, movie, opts), 'linked ' + path);
+  assert.equal(requests, 1);
+  await rm(join(dir, 'nex-Video-ID_01.mp4'));
+  assert.equal(await processMovie(db, movie, opts), 'restored ' + path);
+  assert.equal(requests, 2);
+  movie.Trailer3D = '/trailers/manual.mp4';
+  assert.equal(await processMovie(db, movie, opts), 'kept custom projection');
+  assert.equal(requests, 2);
+});
+
+test('a bad catalog URL or downloader failure cannot overwrite an existing source', async t => {
+  const dir = await scratch(t);
+  for (const Trailer of ['https://bad.test/watch?v=Video-ID_01', 'https://youtube.com/shorts/no',
+    'file:///private', 'https://bad@youtube.com/watch?v=Video-ID_01']) {
+    const movie = { ...clip, Trailer };
+    await assert.rejects(processMovie(catalog(movie), movie, { dir, fromDB: true }), /Not a matching/);
+    assert.equal(movie.Trailer3D, clip.Trailer3D);
+  }
+  const movie = { ...clip };
+  const fetchVideo = async () => { throw Error('Unavailable'); };
+  await assert.rejects(processMovie(catalog(movie), movie, { dir, fromDB: true, fetchVideo }), /Unavailable/);
+  assert.deepEqual(movie, clip);
+  assert.deepEqual(await readdir(dir), []);
+});

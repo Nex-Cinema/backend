@@ -42,6 +42,8 @@ npm run prisma:seed
 npm run dev
 ```
 
+After the movie catalog is ready, run [`npm run trailers:missing`](#deploy-the-3d-trailers) once before building the frontend. You can repeat it on each deployment.
+
 The server runs at `http://localhost:5000` by default.
 
 - API base URL: `http://localhost:5000/api/v1`
@@ -56,7 +58,49 @@ The server runs at `http://localhost:5000` by default.
 | `npm start` | Start the production build |
 | `npm test` | Run all tests |
 | `npm run prisma:studio` | Open Prisma Studio |
-| `npm run prisma:seed` | Add sample data |
+| `npm run prisma:seed` | Add sample data to a disposable development database |
+| `npm run trailers:missing` | Read `Phim.Trailer`, fetch only missing video files and link `Trailer3D` |
+| `npm run trailers -- sync` | Link files restored from backup without network downloads |
+
+## Deploy the 3D trailers
+
+Run this once per release from **backend**, after the database migration and catalog import, before the frontend build. On an existing database, do not run the full seed again. The trailer step is independent of Prisma and can be retried by itself.
+
+### Prepare the machine
+
+Use Node.js 20+ and put FFmpeg, ffprobe and [yt-dlp](https://github.com/yt-dlp/yt-dlp) on PATH for the account that runs the import. The following example is for Debian or Ubuntu with [uv](https://docs.astral.sh/uv/) installed.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y ffmpeg
+uv tool install yt-dlp
+export PATH="$(uv tool dir --bin):$PATH"
+ffmpeg -version
+ffprobe -version
+yt-dlp --version
+```
+
+### Release order
+
+This example assumes adjacent `backend/` and `NexCinema-FE/` checkouts, a configured backend `.env` and an existing Prisma Migrate database. Use the [new database instructions](#run-locally) first for an empty development catalog.
+
+```sh
+# Start in backend/
+npm ci
+npx prisma migrate deploy
+npm run prisma:generate
+npm run trailers:missing -- --dry-run
+npm run trailers:missing
+npm run build
+cd ../NexCinema-FE
+npm ci
+npm run build
+```
+
+- The command reads YouTube IDs directly from `Phim.Trailer`. There is no source list to edit. Use only videos you are authorized to project. The importer requests public, video-only streams and produces silent H.264 MP4 files up to 1080p. The original YouTube link stays available for sound. For your own video with audio use [local or direct import](#import-and-move-3d-trailers).
+- Every valid MP4 already present is reused. A copied file is linked even if the movie UUID changed. Existing custom projections are preserved. A missing file with an existing managed link is recreated. Failures leave the old source intact, print the affected movies and return a nonzero exit status. Fix the source or connectivity and rerun the same command.
+- To process one movie, pass its video ID or movie UUID. For example, `npm run trailers:missing -- irVNGjRFZGk` prepares `../NexCinema-FE/public/trailers/nex-irVNGjRFZGk.mp4` and stores `/trailers/nex-irVNGjRFZGk.mp4` in `Phim.Trailer3D`.
+- **Containers or separate machines** — set `TRAILER_DIR=/srv/nexcinema/trailers` in the backend environment. Give the release job write access and mount the same persistent directory read-only at the frontend server's `/trailers/` location, with byte-range support. Keep the original `nex-orbit.mp4` sample there too. MP4s are excluded from Git. Back up the directory with the database. For an offline restore use `npm run trailers -- sync`.
 
 ## Architecture
 
@@ -80,7 +124,7 @@ To fill missing projection links on an existing development database after the m
 
 ### Import and move 3D trailers
 
-Run the CLI from the backend checkout with Node 20+, FFmpeg and ffprobe on PATH. It uses the configured Prisma database. Only supply local videos or direct HTTPS video downloads you have permission to project. YouTube watch links identify the movie for migration and remain available for playback. They are not download sources.
+Run the CLI from the backend checkout with Node 20+, FFmpeg and ffprobe on PATH. It uses the configured Prisma database. Only supply local videos or direct HTTPS video downloads you have permission to project. Use the separate `npm run trailers:missing` command above for the YouTube links already in the database.
 
 For a single film, pass its YouTube ID or movie UUID, then a source file or direct download URL. For example, use a local file for Avengers: Doomsday.
 
