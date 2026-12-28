@@ -68,3 +68,4 @@ __pycache__/
 # Local media manifests may contain signed download URLs.
 /storage/trailers/
 /storage/trailer-sources.json
+/storage/trailer-originals/

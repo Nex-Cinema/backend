@@ -60,6 +60,7 @@ The server runs at `http://localhost:5000` by default.
 | `npm run prisma:studio` | Open Prisma Studio |
 | `npm run prisma:seed` | Add sample data to a disposable development database |
 | `npm run trailers:missing` | Read `Phim.Trailer`, fetch only missing video files and link `Trailer3D` |
+| `npm run trailers:audio` | Upgrade silent MP4s from approved local originals and flag titles still missing audio |
 | `npm run trailers -- sync` | Link files restored from backup without network downloads |
 
 ## Deploy the 3D trailers
@@ -97,10 +98,20 @@ npm ci
 npm run build
 ```
 
-- The command reads YouTube IDs directly from `Phim.Trailer`. There is no source list to edit. Use only videos you are authorized to project. The importer requests public, video-only streams and produces silent H.264 MP4 files up to 1080p. The original YouTube link stays available for sound. For your own video with audio use [local or direct import](#import-and-move-3d-trailers).
+- The command reads YouTube IDs directly from `Phim.Trailer`. There is no source list to edit. Use only videos you are authorized to project. The importer first looks for a matching local original with sound. Without one, YouTube imports use a public video-only stream and produce silent H.264 MP4s up to 1080p. The original YouTube link stays available for sound. See [adding original audio](#adding-original-audio) for existing silent files.
 - Every valid MP4 already present is reused. A copied file is linked even if the movie UUID changed. Existing custom projections are preserved. A missing file with an existing managed link is recreated. Failures leave the old source intact, print the affected movies and return a nonzero exit status. Fix the source or connectivity and rerun the same command.
 - To process one movie, pass its video ID or movie UUID. For example, `npm run trailers:missing -- irVNGjRFZGk` prepares `../NexCinema-FE/public/trailers/nex-irVNGjRFZGk.mp4` and stores `/trailers/nex-irVNGjRFZGk.mp4` in `Phim.Trailer3D`.
 - **Containers or separate machines** — set `TRAILER_DIR=/srv/nexcinema/trailers` in the backend environment. Give the release job write access and mount the same persistent directory read-only at the frontend server's `/trailers/` location, with byte-range support. Keep the original `nex-orbit.mp4` sample there too. MP4s are excluded from Git. Back up the directory with the database. For an offline restore use `npm run trailers -- sync`.
+
+### Adding original audio
+
+The release job reads `storage/trailer-originals/` inside the backend by default. Set `TRAILER_ORIGINALS_DIR` to a private directory on another disk or a mounted media library. Do not serve the originals directory publicly. Use only media you have permission to use.
+
+1. Run `npm run trailers:audio -- --dry-run` to list missing tracks and their expected filenames.
+2. Put one matching video or audio file per title in the originals directory. For Doomsday, use `irVNGjRFZGk.mp4` for the complete video with sound or `irVNGjRFZGk.m4a` for its audio track. The filename prefix `nex-` is optional. Separate audio must match the existing cut within one second. The importer supports MP4, WebM, MOV, MKV, M4A, WAV, AAC, MP3, FLAC, Ogg and Opus.
+3. Run the normal `npm run trailers:missing` to upgrade matched silent files and continue importing missing video. For a release requiring sound, use `npm run trailers:audio` in its place. To process a single title use `npm run trailers:audio -- irVNGjRFZGk`.
+
+A complete original supplies both video and audio. For separate audio the job keeps the picture stream and muxes stereo AAC. It checks duration, decodes the audio and rejects digital silence before replacing the previous picture-only file. Working audio and custom projection URLs are preserved. The audio-required job returns a nonzero status for missing audio on managed movies, leaves those files alone and names the missing originals. Run the frontend build after importing, or refresh the page if the media volume is mounted directly.
 
 ## Architecture
 

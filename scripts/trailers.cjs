@@ -1,9 +1,9 @@
 const { existsSync } = require('node:fs');
-const { mkdir, readFile, writeFile } = require('node:fs/promises');
+const { mkdir, readdir, readFile, writeFile } = require('node:fs/promises');
 const { dirname, join, resolve } = require('node:path');
 const { parseArgs } = require('node:util');
 const { youtubeVideo } = require('./youtube-video.cjs');
-const { convert, downloadURL, probe } = require('./trailer-media.cjs');
+const { addSound, checkSound, convert, downloadURL, probe } = require('./trailer-media.cjs');
 
 const root = resolve(__dirname, '..');
 const frontend = resolve(root, '../NexCinema-FE');
@@ -11,11 +11,13 @@ const defaultDir = existsSync(join(frontend, 'public')) ? join(frontend, 'public
 const template = join(root, 'storage/trailer-sources.json');
 const sample = '/trailers/nex-orbit.mp4';
 const usage = [
+  'npm run trailers:audio -- [videoId|movieId] [--dry-run]    # require original audio',
   'npm run trailers:missing -- [videoId|movieId] [--dry-run]  # read Phim.Trailer directly',
   'npm run trailers -- init                         # prepare a private source list',
   'npm run trailers -- import <videoId|movieId> <file|https-url> [--dry-run]',
   'npm run trailers -- import [--manifest file] [--dry-run]',
   'npm run trailers -- sync [--dry-run]             # attach files after migration',
+  'Place original <videoId>.mp4 or <videoId>.m4a files in storage/trailer-originals/ to add sound.',
   'Use --dir or TRAILER_DIR to select the folder served at /trailers/.',
 ].join('\n');
 
@@ -51,32 +53,50 @@ function safeError(error) {
   return error.message.replace(/https?:\S+/gi, '[URL]');
 }
 
-async function processMovie(db, movie, { dir, source, dryRun, request, fromDB, fetchVideo = youtubeVideo }) {
+async function processMovie(db, movie, {
+  dir, source, dryRun, request, fromDB, fetchVideo = youtubeVideo, requireAudio = false, missingAudio,
+}) {
   const filename = 'nex-' + movieKey(movie) + '.mp4';
   const file = join(dir, filename);
   const path = '/trailers/' + filename;
   const current = movie.Trailer3D;
   if (current && current !== sample && current !== path) return 'kept custom projection';
-  const existing = existsSync(file);
-  if (existing) {
-    await probe(file, true);
-  } else if (fromDB) {
+  const existing = existsSync(file) ? await probe(file, true) : null;
+  if (requireAudio && existing?.audio) await checkSound(file);
+  const local = source && !/^[a-z]+:/i.test(source);
+  if (fromDB && !existing?.audio && !local) {
+    const name = movieKey(movie);
+    missingAudio?.push(name);
+    if (requireAudio) return 'missing original audio · ' + name + '.mp4 or ' + name + '.m4a';
+  }
+  const upgrade = local && !existing?.audio && (fromDB || existing || /\.(?:m4a|mp3|aac|flac|wav|ogg|opus)$/i.test(source));
+  if (upgrade) {
+    const id = youtubeId(movie.Trailer);
+    const makePicture = fromDB && id ? target => fetchVideo(id, target) : null;
+    await addSound(source, file, { existing, dryRun, makePicture });
+    if (dryRun) return 'would add local audio to ' + path;
+  } else if (!existing && fromDB) {
     const id = youtubeId(movie.Trailer);
     if (!id) {
       throw Error('Not a matching YouTube URL. Use import for a direct video file.');
     }
     if (dryRun) return 'would fetch video only ' + id + ' → ' + path;
     await fetchVideo(id, file);
-  } else if (!source) {
-    if (current === path) throw Error('Missing linked MP4: ' + filename);
-    return 'no file';
-  } else {
+  } else if (!existing) {
+    if (!source) {
+      if (current === path) throw Error('Missing linked MP4: ' + filename);
+      return 'no file';
+    }
     if (/^[a-z]+:/i.test(source)) downloadURL(source);
     else if (!existsSync(source)) throw Error('Input file does not exist.');
     if (dryRun) return 'would import ' + path;
     await convert(source, file, request);
   }
-  if (current === path) return existing ? 'already linked' : 'restored ' + path;
+  if (current === path) {
+    if (upgrade) return 'added local audio to ' + path;
+    if (!existing) return 'restored ' + path;
+    return existing.audio ? 'already linked · audio present' : 'already linked · video only';
+  }
   if (dryRun) return 'would link ' + path;
   // Avoid replacing an edit made while FFmpeg was running. A verified file
   // remains usable by sync even if the DB is temporarily unavailable.
@@ -91,9 +111,14 @@ async function processMovie(db, movie, { dir, source, dryRun, request, fromDB, f
 async function execute(db, args, log = console.log) {
   const { values, positionals: [command, ...params] } = parseArgs({
     args, allowPositionals: true,
-    options: { dir: { type: 'string' }, manifest: { type: 'string' }, 'dry-run': { type: 'boolean' } },
+    options: {
+      dir: { type: 'string' }, manifest: { type: 'string' }, 'dry-run': { type: 'boolean' },
+      'require-audio': { type: 'boolean' }, originals: { type: 'string' },
+    },
   });
   const fromDB = command === 'import-missing';
+  if (!fromDB && (values.originals || values['require-audio'])) throw Error(usage);
+  const requireAudio = Boolean(values['require-audio']);
   const single = command === 'import' && params.length === 2;
   if (!['init', 'import', 'sync', 'import-missing'].includes(command)) throw Error(usage);
   if (params.length && !single && !(fromDB && params.length === 1)) throw Error(usage);
@@ -120,6 +145,8 @@ async function execute(db, args, log = console.log) {
 
   let rows = entries;
   let base = process.cwd();
+  const originals = resolve(values.originals || process.env.TRAILER_ORIGINALS_DIR || join(root, 'storage/trailer-originals'));
+  const files = fromDB && existsSync(originals) ? await readdir(originals, { withFileTypes: true }) : [];
   if (params.length) {
     rows = [{ id: params[0], source: params[1] || '' }];
   } else if (command === 'import') {
@@ -139,20 +166,36 @@ async function execute(db, args, log = console.log) {
     const key = movieKey(movie);
     if (seen.has(key) || movies.filter(m => movieKey(m) === key).length !== 1) throw Error('Duplicate movie key: ' + key);
     seen.add(key);
+    if (fromDB) {
+      const matches = files.filter(entry => {
+        if (!entry.isFile()) return false;
+        const stem = entry.name.replace(/\.(mp4|mov|webm|mkv|m4a|mp3|aac|flac|wav|ogg|opus)$/i, '');
+        return stem !== entry.name && (stem === key || stem === 'nex-' + key);
+      });
+      if (matches.length > 1) throw Error('Multiple originals for ' + key + '. Keep one matching file.');
+      return { movie, input: matches.length ? join(originals, matches[0].name) : '' };
+    }
     const raw = source.trim();
     const input = raw && !/^[a-z]+:/i.test(raw) ? resolve(base, raw) : raw;
     return { movie, input };
   });
 
   let errors = 0;
+  const missingAudio = [];
   for (const { movie, input } of jobs) {
     try {
-      const status = await processMovie(db, movie, { dir, source: input, dryRun, fromDB });
+      const status = await processMovie(db, movie, {
+        dir, source: input, dryRun, fromDB, requireAudio, missingAudio,
+      });
       log(movie.TenPhim + ' · ' + status);
     } catch (error) {
       errors++;
       log(movie.TenPhim + ' · ' + safeError(error));
     }
+  }
+  if (missingAudio.length) {
+    log(missingAudio.length + ' movie(s) missing audio · place originals in ' + originals);
+    if (requireAudio && !dryRun) errors += missingAudio.length;
   }
   if (errors) throw Error(errors + ' movie(s) failed. Successfully imported files were kept.');
   if (!jobs.length) log(command === 'import' ? 'No sources supplied. Fill in source in ' + manifest : 'No movies in the catalog.');

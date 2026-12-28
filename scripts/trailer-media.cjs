@@ -1,7 +1,7 @@
 // CLI only. Never invoke FFmpeg on a URL or expose these functions as an API.
 const { execFile } = require('node:child_process');
 const { createWriteStream } = require('node:fs');
-const { copyFile, lstat, mkdir, mkdtemp, link, rm, constants } = require('node:fs/promises');
+const { copyFile, lstat, mkdir, mkdtemp, link, rename, rm, constants } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { dirname, join } = require('node:path');
 const { pipeline } = require('node:stream/promises');
@@ -9,7 +9,7 @@ const { promisify } = require('node:util');
 
 const run = promisify(execFile);
 const maxBytes = 512 * 1024 * 1024;
-const formats = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts';
+const formats = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,mp3,aac,flac,wav,ogg';
 const localOnly = ['-protocol_whitelist', 'file', '-format_whitelist', formats];
 const youtube = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com|googlevideo\.com)$/i;
 
@@ -58,7 +58,7 @@ async function download(raw, target, request = fetch) {
   throw Error('Too many redirects.');
 }
 
-async function probe(file, output = false) {
+async function inspect(file) {
   const stat = await lstat(file);
   if (!stat.isFile() || !stat.size || stat.size > maxBytes) throw Error('Expected a non-empty file of at most 512 MiB.');
   const { stdout } = await run('ffprobe', [
@@ -69,13 +69,20 @@ async function probe(file, output = false) {
   const { streams, format } = JSON.parse(stdout);
   const video = streams.find(s => s.codec_type === 'video' && !s.disposition?.attached_pic);
   const audio = streams.find(s => s.codec_type === 'audio');
-  if (!video || !(Number(format.duration) > 0)) throw Error('No playable video track or duration.');
+  const duration = Number(format?.duration);
+  if (!Number.isFinite(duration) || duration <= 0) throw Error('Missing media duration.');
+  return { video, audio, format, duration };
+}
+
+async function probe(file, output = false) {
+  const { video, audio, format, duration } = await inspect(file);
+  if (!video) throw Error('No playable video track.');
   const compatible = video.codec_name === 'h264' && video.pix_fmt === 'yuv420p'
     && video.width <= 1920 && video.height <= 1080;
   if (output && (!format.format_name.split(',').includes('mp4') || !compatible || (audio && audio.codec_name !== 'aac'))) {
     throw Error('Expected an MP4 with H.264 video and optional AAC audio.');
   }
-  return { compatible, audio: audio?.codec_name, duration: Number(format.duration) };
+  return { compatible, audio: audio?.codec_name, duration };
 }
 
 // Publish a fully verified file without overwriting an existing import. The
@@ -120,4 +127,60 @@ async function convert(source, target, request) {
   } finally { await rm(temp, { recursive: true, force: true }); }
 }
 
-module.exports = { convert, downloadURL, probe };
+// Decode the entire new audio stream before publication. An AAC track full
+// of digital silence is not an audible upgrade.
+async function checkSound(file) {
+  const { stderr } = await run('ffmpeg', [
+    '-nostdin', '-nostats', '-hide_banner', '-xerror', ...localOnly, '-i', file,
+    '-map', '0:a:0', '-af', 'volumedetect', '-f', 'null', '-',
+  ], { timeout: 120000 });
+  const peak = stderr.match(/max_volume:\s*([-.\d]+) dB/);
+  if (!peak || Number(peak[1]) <= -91) throw Error('Audio is silent or could not be decoded.');
+}
+
+// Only operator-supplied local originals enter this path. A complete video
+// keeps its own picture. A separate track must match the current cut.
+async function addSound(source, target, { existing, dryRun, makePicture }) {
+  const original = await inspect(source);
+  if (!original.audio) throw Error('The local original has no audio track.');
+  if (!original.video && !existing && !makePicture) throw Error('An audio track needs its matching MP4.');
+  const checkLength = duration => {
+    if (Math.abs(duration - original.duration) > 1) throw Error('Audio duration differs from the picture by more than 1s.');
+  };
+  if (!original.video && existing) checkLength(existing.duration);
+  if (dryRun) return;
+  await mkdir(dirname(target), { recursive: true });
+  const stage = await mkdtemp(join(dirname(target), '.nex-sound-'));
+  try {
+    const result = join(stage, 'ready.mp4');
+    if (original.video) {
+      await convert(source, result);
+    } else {
+      const picture = existing ? target : join(stage, 'picture.mp4');
+      if (!existing) {
+        await makePicture(picture);
+        checkLength((await probe(picture, true)).duration);
+      }
+      await run('ffmpeg', [
+        '-nostdin', '-v', 'error', '-xerror', ...localOnly, '-i', picture, ...localOnly, '-i', source,
+        '-map', '0:V:0', '-map', '1:a:0', '-map_metadata', '-1', '-map_chapters', '-1',
+        '-c:v', 'copy', '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '160k',
+        '-movflags', '+faststart', result,
+      ], { timeout: 300000 });
+    }
+    const checked = await probe(result, true);
+    checkLength(checked.duration);
+    if (!checked.audio) throw Error('The converted trailer has no audio track.');
+    await checkSound(result);
+    if (existing) {
+      if ((await probe(target, true)).audio) throw Error('The destination now has audio. Kept the newer file.');
+      await rename(result, target);
+    } else {
+      await link(result, target);
+    }
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+}
+
+module.exports = { addSound, checkSound, convert, downloadURL, probe };

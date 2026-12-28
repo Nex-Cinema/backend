@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { execFileSync } = require('node:child_process');
-const { mkdtemp, readFile, writeFile, readdir, rm } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, writeFile, readdir, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { downloadURL, probe } = require('./trailer-media.cjs');
@@ -116,7 +116,8 @@ test('import-missing reads the DB, reuses verified files and restores a missing 
   const db = catalog(movie);
   const messages = [];
   await execute(db, ['import-missing', '--dry-run', '--dir', dir], message => messages.push(message));
-  assert.match(messages.at(-1), /would fetch video only Video-ID_01/);
+  assert(messages.some(message => /would fetch video only Video-ID_01/.test(message)));
+  assert.match(messages.at(-1), /1 movie.*missing audio/);
   assert.deepEqual(await readdir(dir), []);
   const original = join(dir, 'original.mp4');
   execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'color=blue:size=160x90:rate=12',
@@ -162,4 +163,84 @@ test('a bad catalog URL or downloader failure cannot overwrite an existing sourc
   await assert.rejects(processMovie(catalog(movie), movie, { dir, fromDB: true, fetchVideo }), /Unavailable/);
   assert.deepEqual(movie, clip);
   assert.deepEqual(await readdir(dir), []);
+});
+
+function mediaFixture(input, file) {
+  execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-y', ...input, file]);
+}
+
+test('local audio upgrades a preexisting silent file once and does not replace a working track', async t => {
+  const dir = await scratch(t);
+  const originals = join(dir, 'private');
+  await mkdir(originals);
+  const file = join(dir, 'nex-Video-ID_01.mp4');
+  const audio = join(originals, 'Video-ID_01.wav');
+  mediaFixture(['-f','lavfi','-i','color=blue:size=160x90:rate=12','-t','2','-c:v','libx264'], file);
+  mediaFixture(['-f','lavfi','-i','anoisesrc=color=pink:amplitude=0.1:duration=2'], audio);
+  const movie = { ...clip, Trailer3D: path };
+  const db = catalog(movie);
+  const args = ['import-missing', '--dir', dir, '--originals', originals];
+  await execute(db, [...args, '--dry-run'], quiet);
+  assert.equal((await probe(file, true)).audio, undefined);
+  await execute(db, [...args, '--require-audio'], quiet);
+  const result = await readFile(file);
+  assert.equal((await probe(file, true)).audio, 'aac');
+  assert.equal(movie.Trailer3D, path);
+  await writeFile(audio, 'broken replacement');
+  await execute(db, args, quiet);
+  assert.deepEqual(await readFile(file), result);
+});
+
+test('reject a silent or mismatched sidecar and leave the old picture intact', async t => {
+  const dir = await scratch(t);
+  const file = join(dir, 'nex-Video-ID_01.mp4');
+  const audio = join(dir, 'source.m4a');
+  const db = catalog({ ...clip, Trailer3D: path });
+  mediaFixture(['-f','lavfi','-i','color=green:size=160x90:rate=12','-t','2','-c:v','libx264'], file);
+  const before = await readFile(file);
+  for (const length of ['2','6']) {
+    mediaFixture(['-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t',length], audio);
+    await assert.rejects(execute(db, ['import', 'Video-ID_01', audio, '--dir', dir], quiet));
+    assert.deepEqual(await readFile(file), before);
+  }
+  assert.deepEqual((await readdir(dir)).sort(), ['nex-Video-ID_01.mp4','source.m4a']);
+});
+
+test('an original with sound replaces an earlier picture-only import, even if the cut is different', async t => {
+  const dir = await scratch(t);
+  const file = join(dir, 'nex-Video-ID_01.mp4');
+  const original = join(dir, 'full.mp4');
+  mediaFixture(['-f','lavfi','-i','color=black:size=160x90:rate=12','-t','1','-c:v','libx264'], file);
+  mediaFixture(['-f','lavfi','-i','color=red:size=160x90:rate=12','-f','lavfi','-i',
+    'anoisesrc=color=pink:amplitude=0.1:duration=3','-t','3','-c:v','libx264','-c:a','aac'], original);
+  const row = { ...clip };
+  await execute(catalog(row), ['import', row.MaPhim, original, '--dir', dir], quiet);
+  const media = await probe(file, true);
+  assert.equal(media.audio, 'aac');
+  assert(Math.abs(media.duration-3) < 0.2);
+  assert.equal(row.Trailer3D, path);
+});
+
+test('audio-required mode reports the exact missing input and never downloads a silent replacement', async t => {
+  const dir = await scratch(t);
+  const movie = { ...clip };
+  const messages = [];
+  const args = ['import-missing', '--require-audio', '--dir', dir, '--originals', join(dir, 'private')];
+  const db = catalog(movie);
+  await execute(db, [...args, '--dry-run'], quiet);
+  await assert.rejects(execute(db, args, line => messages.push(line)), /1 movie/);
+  assert(messages.some(line => line.includes('Video-ID_01.m4a')));
+  assert.deepEqual(movie, clip);
+  assert.deepEqual(await readdir(dir), []);
+});
+
+test('audio-required mode checks the decoded audio in an existing MP4', async t => {
+  const dir = await scratch(t);
+  const file = join(dir, 'nex-Video-ID_01.mp4');
+  const db = catalog({ ...clip, Trailer3D: path });
+  mediaFixture(['-f', 'lavfi', '-i', 'color=black:size=160x90:rate=12', '-f', 'lavfi', '-i',
+    'anullsrc=r=48000:cl=stereo', '-t', '1', '-c:v', 'libx264', '-c:a', 'aac'], file);
+  assert.equal((await probe(file, true)).audio, 'aac');
+  await assert.rejects(execute(db, ['import-missing', '--require-audio', '--dir', dir,
+    '--originals', join(dir, 'private')], quiet), /1 movie/);
 });

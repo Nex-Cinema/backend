@@ -10,6 +10,7 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio",
+    "trailers:audio": "node scripts/trailers.cjs import-missing --require-audio",
     "trailers:missing": "node scripts/trailers.cjs import-missing",
     "trailers": "node scripts/trailers.cjs",
     "prisma:seed": "ts-node prisma/seed.ts",
