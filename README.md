@@ -25,7 +25,7 @@ See [Nex AI setup and API](ai/README.md) to enable the optional Vietnamese speec
 
 ## Run locally
 
-Requirements: Node.js 18+ and MySQL 8+.
+Use Node.js 24 and MySQL 8+ for both projects.
 
 ```bash
 npm install
@@ -33,11 +33,11 @@ npm install
 
 Copy `.env.example` to `.env`, then update the database, JWT, email, and payment settings.
 
-**Use the following initialization commands only on a new, disposable development database.** The seed script deletes existing records. For a configured workspace with existing data, just run `npm run dev`. Set `SEED_DEMO_DATA_ON_START=false` to skip automatic demo fixtures.
+**Use the following commands only on an empty, disposable development database.** The tracked migrations start by altering existing tables, so initialize a blank demo schema from `schema.prisma`. Seeding can delete existing data. For a configured workspace with existing data, skip this block. Set `SEED_DEMO_DATA_ON_START=false` to skip automatic demo fixtures.
 
 ```bash
 npm run prisma:generate
-npm run prisma:migrate
+npx prisma db push --skip-generate
 npm run prisma:seed
 npm run dev
 ```
@@ -83,13 +83,28 @@ yt-dlp --version
 
 ### Release order
 
-This example assumes adjacent `backend/` and `NexCinema-FE/` checkouts, a configured backend `.env` and an existing Prisma Migrate database. Use the [new database instructions](#run-locally) first for an empty development catalog.
+Clone `backend/` and `NexCinema-FE/` into the same parent directory. While PRs #26 and [frontend #17](https://github.com/Nex-Cinema/NexCinema-FE/pull/17) are open, use `feat/voice-seat-preview` in both repos. After merging, use the branches that include those changes.
+
+On a new machine, copy each repo's `.env.example` to `.env` if it does not exist. Configure `DATABASE_URL`, `ACCESS_TOKEN_SECRET`, `REFRESH_TOKEN_SECRET`, `FRONTEND_URL` and `ALLOWED_ORIGINS` in the backend. Set `SEED_DEMO_DATA_ON_START=false` outside the local demo. Set `VITE_API_BASE_URL` before the frontend build, e.g. `/api/v1` when proxying the API on the same origin.
+
+**1. Install dependencies and prepare Prisma.**
 
 ```sh
 # Start in backend/
 npm ci
-npx prisma migrate deploy
 npm run prisma:generate
+```
+
+**2. Choose one database path.**
+
+- Empty disposable demo only — `npx prisma db push --skip-generate` followed by `npm run prisma:seed`. This creates 26 sample films. The resulting schema has no migration history.
+- Existing database with matching Prisma migration history — `npx prisma migrate deploy`. Retain the existing catalog and skip the full seed.
+- Existing database created by `db push` — check the [trailer schema instructions](#trailer-on-the-3d-cinema-screen) before upgrading. Do not run an initial seed or a reset.
+- New production installation — restore the baseline and catalog from the deployment backup. The migrations in this checkout alone cannot create an empty production schema.
+
+**3. Prepare media and build both apps.** Start in `backend/` after the movie table contains the catalog. A new clone needs no manual MP4 copy when its authorized sources are available. A dry run previews the work without downloading media or changing records.
+
+```sh
 npm run trailers:missing -- --dry-run
 npm run trailers:missing
 npm run build
@@ -98,8 +113,10 @@ npm ci
 npm run build
 ```
 
+**4. Serve the release.** Start the API with `npm start` in `backend/`. Serve `NexCinema-FE/dist/` from the web server with SPA fallback to `index.html`. Serve `/trailers/` as static files with byte ranges, ahead of the SPA fallback. The SPA fallback must not turn a missing MP4 into HTML. When using an API proxy, forward `/api/` to the backend.
+
 - The command reads YouTube IDs directly from `Phim.Trailer`. There is no source list to edit. Use only videos you are authorized to project. The importer first looks for a matching local original with sound in `storage/trailer-originals/`. Without one, YouTube imports download a public stream up to 1080p with audio, verify decoded sound and produce fast-start H.264/AAC MP4s. Existing silent MP4s are upgraded automatically. The original YouTube link stays available. See [adding original audio](#adding-original-audio) for overriding with local files.
-- Every valid MP4 already present is reused. A copied file is linked even if the movie UUID changed. Existing custom projections are preserved. A missing file with an existing managed link is recreated. Failures leave the old source intact, print the affected movies and return a nonzero exit status. Fix the source or connectivity and rerun the same command.
+- Existing playable MP4s with audio are reused. A copied file is linked even if the movie UUID changed. Existing custom projections are preserved. A missing file with an existing managed link is recreated. Failures leave the old source intact, print the affected movies and return a nonzero exit status. Fix the source or connectivity and rerun the same command.
 - To process one movie, pass its video ID or movie UUID. For example, `npm run trailers:missing -- irVNGjRFZGk` prepares `../NexCinema-FE/public/trailers/nex-irVNGjRFZGk.mp4` and stores `/trailers/nex-irVNGjRFZGk.mp4` in `Phim.Trailer3D`.
 - **Containers or separate machines** — set `TRAILER_DIR=/srv/nexcinema/trailers` in the backend environment. Give the release job write access and mount the same persistent directory read-only at the frontend server's `/trailers/` location, with byte-range support. Keep the original `nex-orbit.mp4` sample there too. MP4s are excluded from Git. Back up the directory with the database. For an offline restore use `npm run trailers -- sync`.
 
