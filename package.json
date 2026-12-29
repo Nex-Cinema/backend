@@ -7,6 +7,7 @@
     "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
+    "mcp": "node scripts/mcp-server.mjs",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio",
@@ -30,6 +31,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
     "@payos/node": "^2.0.5",
     "@prisma/client": "5.22.0",
     "bcrypt": "^5.1.1",
@@ -42,7 +44,8 @@
     "morgan": "^1.10.0",
     "nodemailer": "^8.0.9",
     "socket.io": "^4.8.4",
-    "zod": "^3.24.2"
+    "zod": "^3.24.2",
+    "zod-mcp": "npm:zod@4.6.7"
   },
   "devDependencies": {
     "@types/bcrypt": "^5.0.2",

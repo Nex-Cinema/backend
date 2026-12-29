@@ -21,6 +21,7 @@ See [Nex AI setup and API](ai/README.md) to enable the optional Vietnamese speec
 - Prisma ORM and MySQL
 - Zod validation
 - JWT authentication
+- Model Context Protocol (MCP) for external cinema discovery clients
 - Jest and Supertest
 
 ## Run locally
@@ -56,12 +57,32 @@ The server runs at `http://localhost:5000` by default.
 | `npm run dev` | Start the development server |
 | `npm run build` | Build the TypeScript project |
 | `npm start` | Start the production build |
+| `npm run --silent mcp` | Start the stdio MCP server |
 | `npm test` | Run all tests |
 | `npm run prisma:studio` | Open Prisma Studio |
 | `npm run prisma:seed` | Add sample data to a disposable development database |
 | `npm run trailers:missing` | Read `Phim.Trailer`, fetch only missing video files and link `Trailer3D` |
 | `npm run trailers:audio` | Upgrade silent MP4s from approved local originals and flag titles still missing audio |
 | `npm run trailers -- sync` | Link files restored from backup without network downloads |
+
+## NexCinema MCP
+
+The stdio server uses the official MCP TypeScript SDK and the public NexCinema assistant routes. It runs as a process launched by your MCP client and reads from a running backend. Use Node.js 20+ for the MCP server.
+
+| Tool | Input | Result |
+| --- | --- | --- |
+| `list_movies` | `day` of `today`, `tomorrow`, `upcoming` (default), or `coming_soon` | Film titles, genres, ratings and durations |
+| `find_tickets` | Vietnamese `message` and optional `period` of `morning`, `afternoon`, `evening`, or `unspecified` | Showtime, room, suggested seat labels, availability and total VND |
+
+Both tools are read-only. They use the cinema timezone (`Asia/Ho_Chi_Minh`) and return structured JSON. Tool results describe current availability. The existing Nex AI call integration uses its own Realtime tool flow.
+
+After installing dependencies, run this from the backend checkout on the machine with Codex.
+
+```bash
+codex mcp add nexcinema --env NEX_MCP_API_BASE_URL=http://127.0.0.1:5000/api/v1 -- node "$PWD/scripts/mcp-server.mjs"
+```
+
+Use the URL of your running NexCinema API. For the local workspace preview, use `http://127.0.0.1:5048/api/v1`. Restart the MCP client and try “Tìm hai vé ghế giữa tối mai”. In other stdio clients, set `node` as the command and use the same absolute script path and API environment variable.
 
 ## Deploy the 3D trailers
 
